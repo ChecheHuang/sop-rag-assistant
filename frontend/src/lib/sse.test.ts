@@ -9,6 +9,13 @@ describe('parseSseBuffer', () => {
     expect(rest).toBe('event: delta\ndata: {"te')
   })
 
+  it('略過只有註解的保持連線區塊', () => {
+    const { events, rest } = parseSseBuffer(': ping - 2026-12-24 02:00:00\n\nevent: delta\ndata: {"text": "嗨"}\n\n: ping\n\n')
+
+    expect(events).toEqual([{ event: 'delta', data: '{"text": "嗨"}' }])
+    expect(rest).toBe('')
+  })
+
   it('接受 CRLF 換行', () => {
     const { events, rest } = parseSseBuffer('event: citations\r\ndata: []\r\n\r\n')
 

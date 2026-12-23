@@ -9,9 +9,13 @@ export type RawEvent = { event: string; data: string }
 export const parseSseBuffer = (buffer: string): { events: RawEvent[]; rest: string } => {
   const blocks = buffer.replace(/\r\n/g, '\n').split('\n\n')
   const rest = blocks.pop() ?? ''
-  const events = blocks.filter((block) => block.trim()).map(parseBlock)
+  const events = blocks.filter(hasData).map(parseBlock)
   return { events, rest }
 }
+
+// 後端閒置時會送 `: ping` 這種只有註解的區塊保持連線；依 SSE 規範，沒有 data 欄位的區塊不算事件，
+// 不濾掉的話會被當成資料是空字串的事件，JSON.parse 拋錯讓整條串流失敗。
+const hasData = (block: string): boolean => block.split('\n').some((line) => line.startsWith('data:'))
 
 const parseBlock = (block: string): RawEvent => {
   const lines = block.split('\n')
