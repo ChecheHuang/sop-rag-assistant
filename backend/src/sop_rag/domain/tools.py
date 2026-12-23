@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from sop_rag.domain.auth import CREATE_WORK_ORDERS, User, can
 from sop_rag.domain.work_orders import PRIORITY_LABELS, STATUS_FILTER_LABELS
 
 SEARCH_DOCUMENTS = "search_documents"
@@ -89,7 +90,7 @@ TOOL_SPECS = (
     ToolSpec(
         name=CREATE_WORK_ORDER,
         description=(
-            "建立一張設備維修單（MF-11）。只有使用者明確要求開單時才呼叫；"
+            "開一張設備維修單（MF-11）。只有使用者明確要求開單時才呼叫；"
             "使用者只是問怎麼處理時不要呼叫。同一台機台已有未結案的維修單時會被拒絕。"
         ),
         input_schema={
@@ -108,3 +109,15 @@ TOOL_SPECS = (
         },
     ),
 )
+
+# 需要權限才能用的工具；沒列到的所有登入者都能用
+REQUIRED_PERMISSION = {CREATE_WORK_ORDER: CREATE_WORK_ORDERS}
+
+
+def tools_for(user: User) -> tuple[ToolSpec, ...]:
+    """這個使用者可以用的工具。沒有權限的工具連規格都不給模型：模型不知道有這個工具，就不會去呼叫。"""
+    return tuple(
+        spec
+        for spec in TOOL_SPECS
+        if spec.name not in REQUIRED_PERMISSION or can(user, REQUIRED_PERMISSION[spec.name])
+    )

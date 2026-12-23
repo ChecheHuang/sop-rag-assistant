@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { describeStep } from '../lib/steps'
 import type { Citation, Mode, Turn } from '../types'
 import { AnswerText } from './AnswerText'
+import { DraftCard } from './DraftCard'
 
 const MODES: Record<Mode, { label: string; hint: string; examples: string[] }> = {
   ask: {
@@ -11,7 +12,7 @@ const MODES: Record<Mode, { label: string; hint: string; examples: string[] }> =
   },
   agent: {
     label: '助理',
-    hint: '除了查文件，還能查設備維修單、幫你開單；它自己決定要用哪些工具，每一步都會列出來。',
+    hint: '除了查文件，還能查設備維修單、準備維修單草稿（你按確認才會開單）；它自己決定要用哪些工具，每一步都會列出來。',
     examples: [
       'CNC-A01 現在有沒有還沒處理完的維修單？',
       'CNC-A02 主軸有異音，依規定要怎麼處理？處理完幫我開維修單',
@@ -27,9 +28,20 @@ type Props = {
   selected: { turnId: number; number: number } | null
   onAsk: (request: { mode: Mode; question: string }) => void
   onSelect: (turnId: number, citation: Citation) => void
+  onConfirmDraft: (target: { turnId: number; stepIndex: number }) => void
+  onCancelDraft: (target: { turnId: number; stepIndex: number }) => void
 }
 
-export function ChatPanel({ turns, isAsking, hasDocuments, selected, onAsk, onSelect }: Props) {
+export function ChatPanel({
+  turns,
+  isAsking,
+  hasDocuments,
+  selected,
+  onAsk,
+  onSelect,
+  onConfirmDraft,
+  onCancelDraft,
+}: Props) {
   const [question, setQuestion] = useState('')
   const [mode, setMode] = useState<Mode>('ask')
   const endRef = useRef<HTMLDivElement>(null)
@@ -87,6 +99,19 @@ export function ChatPanel({ turns, isAsking, hasDocuments, selected, onAsk, onSe
                   selected={selected?.turnId === turn.id ? selected.number : null}
                   onSelect={(citation) => onSelect(turn.id, citation)}
                 />
+              )}
+              {turn.steps.map(
+                (step, stepIndex) =>
+                  step.proposal &&
+                  step.confirmation && (
+                    <DraftCard
+                      key={stepIndex}
+                      draft={step.proposal}
+                      confirmation={step.confirmation}
+                      onConfirm={() => onConfirmDraft({ turnId: turn.id, stepIndex })}
+                      onCancel={() => onCancelDraft({ turnId: turn.id, stepIndex })}
+                    />
+                  ),
               )}
               {turn.error && <p className="error">{turn.error}</p>}
               {turn.citations.length > 0 && (

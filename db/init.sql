@@ -4,13 +4,31 @@ CREATE EXTENSION IF NOT EXISTS vector;
 -- pg_trgm 的 GIN 索引加速 ILIKE '%…%'，用來精確比對料號、表單代碼這類代碼，不需要額外擴充
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
+-- 示範帳號。角色決定能做什麼（對照表在 backend/src/sop_rag/domain/auth.py）：
+--   staff 一般同仁：查文件、查維修單；engineer 設備工程師：加上開維修單；admin 文件管理員：再加上傳與刪除文件
+CREATE TABLE users (
+    username      text PRIMARY KEY,
+    display_name  text NOT NULL,
+    role          text NOT NULL CHECK (role IN ('staff', 'engineer', 'admin')),
+    -- scrypt：「salt 的十六進位$雜湊的十六進位」，不存明碼
+    password_hash text NOT NULL
+);
+
+-- 密碼依序是 demo-staff、demo-engineer、demo-admin（公開的示範帳號；正式使用要換掉或改接公司的單一登入）
+INSERT INTO users (username, display_name, role, password_hash) VALUES
+    ('staff', '王小明', 'staff', '6119c555b9dbfb3517aa4f97b25cd7c3$1d45b70384eb7c421246728981f39cc785ab4a91922e77d8a527ae97783eb961'),
+    ('engineer', '李志豪', 'engineer', '713a86ab0a59c1adfdd53d2bef1cf1b8$b6511fdcf4cbc268861fe7078fef4e83bb9f7af16c3138549edbcfb2aa47bc13'),
+    ('admin', '陳怡君', 'admin', '89e4aa28dcd64c234c729a6eaac82fc0$3355f06cae6c093213a68d0f854a076401ec67c6946f7ee4642c249d50fc6e2c');
+
 CREATE TABLE documents (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     -- 同檔名重新上傳視為改版，取代舊的那份；唯一限制避免兩個請求同時上傳造成重複
     filename    text        NOT NULL UNIQUE,
     format      text        NOT NULL CHECK (format IN ('pdf', 'xlsx', 'docx', 'md', 'txt')),
     uploaded_at timestamptz NOT NULL DEFAULT now(),
-    chunk_count integer     NOT NULL DEFAULT 0
+    chunk_count integer     NOT NULL DEFAULT 0,
+    -- 限定哪些角色看得到；NULL 代表所有登入者。檢索時直接寫在 WHERE 裡，看不到的切塊不會進到 prompt
+    allowed_roles text[]
 );
 
 CREATE TABLE chunks (
@@ -46,7 +64,9 @@ CREATE TABLE work_orders (
     description text        NOT NULL,
     priority    text        NOT NULL CHECK (priority IN ('normal', 'urgent')),
     status      text        NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'done')),
-    created_at  timestamptz NOT NULL DEFAULT now()
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    -- 開單的人：助理只準備草稿，按下確認的那個登入者才是開單人
+    created_by  text        NOT NULL REFERENCES users (username)
 );
 
 CREATE INDEX work_orders_machine ON work_orders (machine_id, status);
@@ -58,7 +78,7 @@ INSERT INTO machines (machine_id, name, location) VALUES
     ('INJ-B05', '180 噸射出成型機', 'B 區'),
     ('PRS-C12', '80 噸沖床', 'C 區');
 
-INSERT INTO work_orders (machine_id, description, priority, status) VALUES
-    ('CNC-A01', '每週保養時發現主軸潤滑油位低於刻度下限，補油後兩天又下降，疑似油封滲漏', 'normal', 'open'),
-    ('INJ-B05', '料管加熱圈第三段溫度無法升到設定值，已更換加熱圈', 'urgent', 'done'),
-    ('PRS-C12', '沖壓時離合器有異音，待料中', 'urgent', 'in_progress');
+INSERT INTO work_orders (machine_id, description, priority, status, created_by) VALUES
+    ('CNC-A01', '每週保養時發現主軸潤滑油位低於刻度下限，補油後兩天又下降，疑似油封滲漏', 'normal', 'open', 'engineer'),
+    ('INJ-B05', '料管加熱圈第三段溫度無法升到設定值，已更換加熱圈', 'urgent', 'done', 'engineer'),
+    ('PRS-C12', '沖壓時離合器有異音，待料中', 'urgent', 'in_progress', 'engineer');

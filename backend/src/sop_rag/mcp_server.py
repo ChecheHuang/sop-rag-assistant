@@ -2,13 +2,16 @@
 
     uv run python -m sop_rag.mcp_server      # stdio
 
-工具規格與實作跟 /agent 完全共用，差別只在誰來決定要呼叫哪個工具。
+工具規格與實作跟 /agent 共用，差別有兩個：誰來決定要呼叫哪個工具，以及開單是直接成立
+（對方的 agent 有自己的確認機制）而不是先出草稿。
+
+MCP 沒有登入畫面，一律以 MCP_USERNAME 指定的帳號執行：能看哪些文件、能不能開單都照那個帳號的角色。
 """
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from sop_rag.adapters import db, embedding
+from sop_rag.adapters import db, embedding, users
 from sop_rag.config import get_settings
 from sop_rag.domain.tools import (
     CREATE_WORK_ORDER,
@@ -17,7 +20,7 @@ from sop_rag.domain.tools import (
     TOOL_SPECS,
     ToolCall,
 )
-from sop_rag.services.tools import build_executor
+from sop_rag.services.tools import build_executor, commit_order
 
 DESCRIPTIONS = {spec.name: spec.description for spec in TOOL_SPECS}
 
@@ -30,8 +33,13 @@ server = MCPServer(
 def _run(name: str, arguments: dict[str, object]) -> str:
     settings = get_settings()
     with db.connect(settings.database_url) as conn:
+        stored = users.find(conn=conn, username=settings.mcp_username)
+        if stored is None:
+            raise ToolError(f"找不到 MCP_USERNAME 指定的帳號：{settings.mcp_username}")
         execute = build_executor(
             conn=conn,
+            user=stored.user,
+            submit_order=commit_order(conn=conn, user=stored.user),
             embed=lambda texts: embedding.embed_texts(
                 model_name=settings.embedding_model, texts=texts
             ),

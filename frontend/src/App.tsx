@@ -1,23 +1,44 @@
 import { useEffect, useState } from 'react'
-import { askQuestion, deleteDocument, listDocuments, uploadDocument } from './api'
+import {
+  askQuestion,
+  clearToken,
+  createWorkOrder,
+  currentUser,
+  deleteDocument,
+  hasToken,
+  listDocuments,
+  login,
+  UNAUTHORIZED_EVENT,
+  uploadDocument,
+} from './api'
 import { ChatPanel } from './components/ChatPanel'
 import { DocumentPanel } from './components/DocumentPanel'
+import { LoginPanel } from './components/LoginPanel'
 import { SourcePanel } from './components/SourcePanel'
-import type { AnswerEvent, Citation, DocumentInfo, Mode, Turn } from './types'
+import { applyEvent, setConfirmation } from './lib/turns'
+import type { Citation, Confirmation, DocumentInfo, Mode, Turn, User } from './types'
 
-// 純函式：把一個串流事件套用到該輪問答上
-const applyEvent = (turn: Turn, event: AnswerEvent): Turn => {
-  if (event.type === 'delta') return { ...turn, answer: turn.answer + event.text }
-  if (event.type === 'tool') return { ...turn, steps: [...turn.steps, event.step] }
-  if (event.type === 'citations') return { ...turn, citations: event.citations, status: 'done' }
-  return { ...turn, status: 'error', error: event.message }
-}
+type DraftTarget = { turnId: number; stepIndex: number }
 
 export default function App() {
+  // undefined：還在確認之前的登入有沒有效；null：沒登入
+  const [user, setUser] = useState<User | null | undefined>(hasToken() ? undefined : null)
   const [documents, setDocuments] = useState<DocumentInfo[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
   const [turns, setTurns] = useState<Turn[]>([])
-  const [selected, setSelected] = useState<{ turnId: number; citation: Citation } | null>(null)
+  const [selected, setSelected] = useState<{
+    turnId: number
+    citation: Citation
+  } | null>(null)
+
+  // 換人登入時，上一個人問到的內容不能留在畫面上（可能是新的角色看不到的文件）
+  const enter = (nextUser: User | null) => {
+    setUser(nextUser)
+    setDocuments([])
+    setTurns([])
+    setSelected(null)
+    setLoadError(null)
+  }
 
   const refreshDocuments = async () => {
     try {
@@ -29,7 +50,25 @@ export default function App() {
   }
 
   useEffect(() => {
+    if (user !== undefined) return
     // 元件卸載（或 StrictMode 重跑 effect）後才回來的結果直接丟掉，不再 setState
+    let isCancelled = false
+    ;(async () => {
+      try {
+        const restored = await currentUser()
+        if (!isCancelled) setUser(restored)
+      } catch {
+        // token 失效或後端連不上：回登入畫面，登入時會顯示實際的錯誤
+        if (!isCancelled) setUser(null)
+      }
+    })()
+    return () => {
+      isCancelled = true
+    }
+  }, [user])
+
+  useEffect(() => {
+    if (!user) return
     let isCancelled = false
     ;(async () => {
       try {
@@ -45,6 +84,12 @@ export default function App() {
     return () => {
       isCancelled = true
     }
+  }, [user])
+
+  useEffect(() => {
+    const backToLogin = () => enter(null)
+    window.addEventListener(UNAUTHORIZED_EVENT, backToLogin)
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, backToLogin)
   }, [])
 
   const updateTurn = (id: number, update: (turn: Turn) => Turn) =>
@@ -52,24 +97,68 @@ export default function App() {
 
   const ask = async ({ mode, question }: { mode: Mode; question: string }) => {
     const id = Date.now()
-    setTurns((current) => [...current, { id, question, answer: '', steps: [], citations: [], status: 'streaming' }])
+    setTurns((current) => [
+      ...current,
+      {
+        id,
+        question,
+        answer: '',
+        steps: [],
+        citations: [],
+        status: 'streaming',
+      },
+    ])
     try {
-      await askQuestion({ mode, question, onEvent: (event) => updateTurn(id, (turn) => applyEvent(turn, event)) })
+      await askQuestion({
+        mode,
+        question,
+        onEvent: (event) => updateTurn(id, (turn) => applyEvent(turn, event)),
+      })
       // 串流意外中斷、沒收到 citations 時也要結束「回答中」狀態
       updateTurn(id, (turn) => (turn.status === 'streaming' ? { ...turn, status: 'done' } : turn))
     } catch (error) {
-      updateTurn(id, (turn) => ({ ...turn, status: 'error', error: (error as Error).message }))
+      updateTurn(id, (turn) => ({
+        ...turn,
+        status: 'error',
+        error: (error as Error).message,
+      }))
     }
   }
+
+  const confirmDraft = ({ turnId, stepIndex }: DraftTarget, confirmation: Confirmation) =>
+    updateTurn(turnId, (turn) => setConfirmation({ turn, stepIndex, confirmation }))
+
+  const openWorkOrder = async (target: DraftTarget) => {
+    const draft = turns.find((turn) => turn.id === target.turnId)?.steps[target.stepIndex]?.proposal
+    if (!draft) return
+    confirmDraft(target, { state: 'creating' })
+    try {
+      const { order_no: orderNo } = await createWorkOrder(draft)
+      confirmDraft(target, { state: 'created', orderNo })
+    } catch (error) {
+      confirmDraft(target, {
+        state: 'failed',
+        message: (error as Error).message,
+      })
+    }
+  }
+
+  if (user === undefined) return <p className="loading">載入中…</p>
+  if (user === null) return <LoginPanel onLogin={async (credentials) => enter(await login(credentials))} />
 
   const isAsking = turns.some((turn) => turn.status === 'streaming')
 
   return (
     <div className="layout">
       <DocumentPanel
+        user={user}
         documents={documents}
-        onUpload={async (file) => {
-          await uploadDocument(file)
+        onLogout={() => {
+          clearToken()
+          enter(null)
+        }}
+        onUpload={async (upload) => {
+          await uploadDocument(upload)
           await refreshDocuments()
         }}
         onDelete={async (doc) => {
@@ -83,9 +172,16 @@ export default function App() {
           turns={turns}
           isAsking={isAsking}
           hasDocuments={documents.length > 0}
-          selected={selected && { turnId: selected.turnId, number: selected.citation.number }}
+          selected={
+            selected && {
+              turnId: selected.turnId,
+              number: selected.citation.number,
+            }
+          }
           onAsk={ask}
           onSelect={(turnId, citation) => setSelected({ turnId, citation })}
+          onConfirmDraft={openWorkOrder}
+          onCancelDraft={(target) => confirmDraft(target, { state: 'cancelled' })}
         />
       </div>
       <SourcePanel citation={selected?.citation ?? null} onClose={() => setSelected(null)} />

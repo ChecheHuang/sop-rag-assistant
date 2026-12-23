@@ -7,6 +7,7 @@ const step = (name: string, args: Record<string, unknown>): ToolStep => ({
   arguments: args,
   summary: '',
   isError: false,
+  proposal: null,
 })
 
 describe('describeStep', () => {
@@ -16,7 +17,7 @@ describe('describeStep', () => {
       '查詢維修單（CNC-A01）',
     )
     expect(describeStep(step('find_work_orders', {}))).toBe('查詢維修單')
-    expect(describeStep(step('create_work_order', { machine_id: 'CNC-A02' }))).toBe('建立維修單（CNC-A02）')
+    expect(describeStep(step('create_work_order', { machine_id: 'CNC-A02' }))).toBe('準備維修單草稿（CNC-A02）')
   })
 
   it('不認得的工具顯示原名稱，引數型別不對也不會壞', () => {

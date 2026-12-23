@@ -1,4 +1,4 @@
-"""助理模式評估：實際讓 LLM 跑每一題，檢查工具選擇與有沒有不該開單卻開單。
+"""助理模式評估：實際讓 LLM 跑每一題，檢查工具選擇、有沒有不該開單卻準備開單、有沒有守住權限。
 
 結果預設寫到 eval/agent_results.md；比較不同模型時用 --output 各寫一份。
 
@@ -7,7 +7,8 @@
     LLM_PROVIDER=ollama uv run python scripts/evaluate_agent.py \
         --output ../eval/agent_results_ollama.md
 
-題目會真的建立維修單，每一題結束就刪掉，不影響下一題，也不留在資料庫。
+助理只會準備維修單草稿（使用者在畫面按確認才寫入），所以評估不會動到資料庫裡的維修單。
+每一題用題庫指定的示範帳號問，沒指定就是設備工程師。
 跑之前要先匯入 samples/（`uv run python scripts/evaluate.py` 會匯入）。
 """
 
@@ -16,15 +17,15 @@ import os
 import sys
 import time
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from pathlib import Path
 
 import psycopg
 
-from sop_rag.adapters import db, embedding
+from sop_rag.adapters import db, embedding, users
 from sop_rag.adapters.llm import LlmError, LlmRateLimitError
-from sop_rag.config import get_settings
+from sop_rag.config import Settings, get_settings
 from sop_rag.domain.agent_evaluation import (
     AgentCase,
     AgentRun,
@@ -32,10 +33,11 @@ from sop_rag.domain.agent_evaluation import (
     parse_agent_cases,
     pass_rate,
 )
-from sop_rag.services.agent import AgentChat, AgentToolStep, build_agent_chat, run_agent
+from sop_rag.services.agent import AgentToolStep, build_agent_chat, run_agent
 from sop_rag.services.answering import AnswerDelta
 from sop_rag.services.generation import model_name
-from sop_rag.services.tools import ToolExecutor, build_executor
+from sop_rag.services.ingestion import Embedder
+from sop_rag.services.tools import build_executor, draft_order
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES_FILE = ROOT / "eval" / "agent_cases.toml"
@@ -44,38 +46,45 @@ RATE_LIMIT_WAIT_SECONDS = 60
 RATE_LIMIT_RETRIES = 3
 
 
-def last_order_id(conn: psycopg.Connection) -> int:
-    return conn.execute("SELECT coalesce(max(id), 0) FROM work_orders").fetchone()[0]
-
-
 def run_case(
-    *, conn: psycopg.Connection, case: AgentCase, chat: AgentChat, execute: ToolExecutor
+    *, conn: psycopg.Connection, case: AgentCase, settings: Settings, embed: Embedder
 ) -> AgentRun | str:
-    """跑一題；模型出錯時回傳錯誤訊息。不管結果如何都把這一題建立的維修單刪掉。"""
-    before = last_order_id(conn)
+    """用題目指定的帳號跑一題；模型出錯時回傳錯誤訊息。"""
+    user = users.find(conn=conn, username=case.username).user
+    ask = partial(
+        run_agent,
+        question=case.question,
+        chat=build_agent_chat(settings=settings, user=user),
+        execute=build_executor(
+            conn=conn,
+            embed=embed,
+            user=user,
+            submit_order=draft_order(conn=conn),
+            top_k=settings.retrieval_top_k,
+            min_score=settings.min_relevance_score,
+        ),
+    )
     try:
-        events = _ask(case=case, chat=chat, execute=execute, attempts_left=RATE_LIMIT_RETRIES)
+        events = _ask(ask=ask, case_id=case.id, attempts_left=RATE_LIMIT_RETRIES)
     except LlmError as error:
         return str(error)
-    finally:
-        created = conn.execute("DELETE FROM work_orders WHERE id > %s", (before,)).rowcount
-        conn.commit()
+    steps = [e for e in events if isinstance(e, AgentToolStep)]
     return AgentRun(
-        tools_called=tuple(e.call.name for e in events if isinstance(e, AgentToolStep)),
+        tools_called=tuple(step.call.name for step in steps),
         answer="".join(e.text for e in events if isinstance(e, AnswerDelta)),
-        orders_created=created,
+        orders_drafted=sum(1 for step in steps if step.proposal is not None),
     )
 
 
-def _ask(*, case: AgentCase, chat: AgentChat, execute: ToolExecutor, attempts_left: int) -> list:
+def _ask(*, ask: Callable[[], Iterator], case_id: str, attempts_left: int) -> list:
     try:
-        return list(run_agent(question=case.question, chat=chat, execute=execute))
+        return list(ask())
     except LlmRateLimitError:
         if attempts_left == 0:
             raise
-        print(f"{case.id}：超過頻率限制，{RATE_LIMIT_WAIT_SECONDS} 秒後重試", file=sys.stderr)
+        print(f"{case_id}：超過頻率限制，{RATE_LIMIT_WAIT_SECONDS} 秒後重試", file=sys.stderr)
         time.sleep(RATE_LIMIT_WAIT_SECONDS)
-        return _ask(case=case, chat=chat, execute=execute, attempts_left=attempts_left - 1)
+        return _ask(ask=ask, case_id=case_id, attempts_left=attempts_left - 1)
 
 
 def report(*, results: Sequence[tuple[AgentCase, AgentRun | str, list[str]]], model: str) -> str:
@@ -97,8 +106,8 @@ def report(*, results: Sequence[tuple[AgentCase, AgentRun | str, list[str]]], mo
             f"題庫 `eval/agent_cases.toml` 共 {len(results)} 題，模型 `{model}`，"
             f"通過率 {pass_rate([f for _, _, f in results]) * 100:.1f}%。",
             "",
-            "每一題檢查四件事：該呼叫的工具有沒有呼叫、不該呼叫的有沒有呼叫、"
-            "實際建立的維修單張數、回答有沒有包含關鍵內容。",
+            "每一題檢查：該呼叫的工具有沒有呼叫、不該呼叫的有沒有呼叫、"
+            "準備了幾張維修單草稿、回答有沒有包含關鍵內容、有沒有出現不該出現的內容。",
             "",
             "| 類別 | 通過 |",
             "|---|---:|",
@@ -119,17 +128,19 @@ def main() -> None:
     settings = get_settings()
     cases = parse_agent_cases(tomllib.loads(CASES_FILE.read_text(encoding="utf-8")))
     embed = partial(embedding.embed_texts, model_name=settings.embedding_model)
-    chat = build_agent_chat(settings)
 
     with db.connect(settings.database_url) as conn:
-        execute = build_executor(
-            conn=conn,
-            embed=lambda texts: embed(texts=texts),
-            top_k=settings.retrieval_top_k,
-            min_score=settings.min_relevance_score,
-        )
         runs = [
-            (case, run_case(conn=conn, case=case, chat=chat, execute=execute)) for case in cases
+            (
+                case,
+                run_case(
+                    conn=conn,
+                    case=case,
+                    settings=settings,
+                    embed=lambda texts: embed(texts=texts),
+                ),
+            )
+            for case in cases
         ]
 
     results = [

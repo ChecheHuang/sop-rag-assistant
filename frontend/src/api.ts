@@ -1,7 +1,14 @@
 import { parseSseBuffer, toAnswerEvent } from './lib/sse'
-import type { AnswerEvent, DocumentInfo, Mode } from './types'
+import type { AnswerEvent, DocumentInfo, Mode, User, WorkOrder, WorkOrderDraft } from './types'
 
 const BASE = '/api'
+// 放 sessionStorage：重新整理不必重新登入，關掉分頁就失效
+const TOKEN_KEY = 'sop-rag-token'
+/** token 失效（過期、後端重啟換了金鑰）時發出，App 收到就回登入畫面 */
+export const UNAUTHORIZED_EVENT = 'sop-rag:unauthorized'
+
+export const hasToken = (): boolean => sessionStorage.getItem(TOKEN_KEY) !== null
+export const clearToken = (): void => sessionStorage.removeItem(TOKEN_KEY)
 
 // FastAPI 的錯誤：自己丟的 HTTPException 是字串，欄位驗證失敗是陣列
 const errorMessage = async (response: Response): Promise<string> => {
@@ -13,22 +20,60 @@ const errorMessage = async (response: Response): Promise<string> => {
 }
 
 const request = async (path: string, init?: RequestInit): Promise<Response> => {
-  const response = await fetch(`${BASE}${path}`, init)
+  const token = sessionStorage.getItem(TOKEN_KEY)
+  const response = await fetch(`${BASE}${path}`, {
+    ...init,
+    headers: {
+      ...init?.headers,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  })
+  if (response.status === 401 && token) {
+    clearToken()
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+  }
   if (!response.ok) throw new Error(await errorMessage(response))
   return response
 }
 
+const postJson = (path: string, body: unknown, signal?: AbortSignal): Promise<Response> =>
+  request(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+
+export const login = async ({ username, password }: { username: string; password: string }): Promise<User> => {
+  const { token, user } = await (await postJson('/auth/login', { username, password })).json()
+  sessionStorage.setItem(TOKEN_KEY, token)
+  return user
+}
+
+export const currentUser = async (): Promise<User> => (await request('/auth/me')).json()
+
 export const listDocuments = async (): Promise<DocumentInfo[]> => (await request('/documents')).json()
 
-export const uploadDocument = async (file: File): Promise<DocumentInfo> => {
+export const uploadDocument = async ({
+  file,
+  allowedRoles,
+}: {
+  file: File
+  allowedRoles: string[]
+}): Promise<DocumentInfo> => {
   const form = new FormData()
   form.append('file', file)
+  allowedRoles.forEach((role) => form.append('allowed_roles', role))
   return (await request('/documents', { method: 'POST', body: form })).json()
 }
 
 export const deleteDocument = async (id: number): Promise<void> => {
   await request(`/documents/${id}`, { method: 'DELETE' })
 }
+
+/** 使用者按下確認後才呼叫：維修單只有這裡會真的建立 */
+export const createWorkOrder = async (draft: WorkOrderDraft): Promise<WorkOrder> =>
+  (await postJson('/work-orders', draft)).json()
 
 /** EventSource 只能 GET，問題要用 POST 送，所以自己讀 fetch 的串流再切 SSE 事件。 */
 export const askQuestion = async ({
@@ -42,12 +87,7 @@ export const askQuestion = async ({
   onEvent: (event: AnswerEvent) => void
   signal?: AbortSignal
 }): Promise<void> => {
-  const response = await request(mode === 'agent' ? '/agent' : '/ask', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question }),
-    signal,
-  })
+  const response = await postJson(mode === 'agent' ? '/agent' : '/ask', { question }, signal)
   if (!response.body) throw new Error('瀏覽器不支援串流回應')
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   const readAll = async (buffer: string): Promise<void> => {

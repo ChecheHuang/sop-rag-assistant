@@ -4,7 +4,7 @@ from sop_rag.adapters import db
 from sop_rag.adapters.embedding import EMBEDDING_DIMENSIONS
 from sop_rag.config import get_settings
 from sop_rag.services.ingestion import ingest_document
-from sop_rag.services.seeding import seed_documents, seed_files
+from sop_rag.services.seeding import restricted_roles, seed_documents, seed_files
 
 PREFIX = "pytest-"
 
@@ -24,6 +24,14 @@ def test_seed_files_lists_supported_files_in_directory_then_name_order(tmp_path)
     files = seed_files([samples, tmp_path / "missing", notes])
 
     assert [f.name for f in files] == ["c.pdf", "a.MD", "b.md"]
+
+
+def test_restricted_roles_come_from_access_file_and_default_to_none(tmp_path):
+    assert restricted_roles(tmp_path) == {}
+
+    (tmp_path / "access.toml").write_text('"核決.md" = ["engineer"]\n', encoding="utf-8")
+
+    assert restricted_roles(tmp_path) == {"核決.md": ["engineer"]}
 
 
 @pytest.mark.db

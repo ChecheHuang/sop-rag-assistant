@@ -13,6 +13,7 @@ from sop_rag.domain.evaluation import (
 )
 from sop_rag.domain.retrieval import Hit
 from sop_rag.parsers import parse_document
+from sop_rag.services.seeding import seed_files
 
 ROOT = Path(__file__).parents[2]
 
@@ -51,7 +52,7 @@ def test_question_bank_evidence_exists_in_sample_chunks():
             c.content
             for c in chunk_sections(parse_document(filename=path.name, data=path.read_bytes()))
         ]
-        for path in (ROOT / "samples").iterdir()
+        for path in seed_files([ROOT / "samples"])
     }
     missing = [
         (q.id, e.text)

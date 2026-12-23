@@ -13,21 +13,22 @@ CANDIDATES = 20
 
 
 def retrieve_vector(
-    *, conn: psycopg.Connection, question: str, embedding: Sequence[float], limit: int
+    *, conn: psycopg.Connection, question: str, embedding: Sequence[float], role: str, limit: int
 ) -> list[Hit]:
-    return chunk_search.vector_search(conn=conn, embedding=embedding, limit=limit)
+    return chunk_search.vector_search(conn=conn, embedding=embedding, role=role, limit=limit)
 
 
 def retrieve_hybrid(
-    *, conn: psycopg.Connection, question: str, embedding: Sequence[float], limit: int
+    *, conn: psycopg.Connection, question: str, embedding: Sequence[float], role: str, limit: int
 ) -> list[Hit]:
     rankings = [
-        chunk_search.vector_search(conn=conn, embedding=embedding, limit=CANDIDATES),
+        chunk_search.vector_search(conn=conn, embedding=embedding, role=role, limit=CANDIDATES),
         chunk_search.keyword_search(
             conn=conn,
             question=question,
             terms=extract_terms(question),
             embedding=embedding,
+            role=role,
             limit=CANDIDATES,
         ),
     ]
@@ -35,11 +36,17 @@ def retrieve_hybrid(
 
 
 def find_relevant_hits(
-    *, conn: psycopg.Connection, question: str, embed: Embedder, top_k: int, min_score: float
+    *,
+    conn: psycopg.Connection,
+    question: str,
+    embed: Embedder,
+    role: str,
+    top_k: int,
+    min_score: float,
 ) -> list[Hit]:
-    """向量化問題 → 混合檢索 → 門檻篩選；問答與助理的搜尋工具共用。"""
+    """向量化問題 → 混合檢索（只找這個角色看得到的文件）→ 門檻篩選；問答與助理的搜尋工具共用。"""
     (embedding,) = embed([question])
     return relevant_hits(
-        retrieve_hybrid(conn=conn, question=question, embedding=embedding, limit=top_k),
+        retrieve_hybrid(conn=conn, question=question, embedding=embedding, role=role, limit=top_k),
         min_score=min_score,
     )

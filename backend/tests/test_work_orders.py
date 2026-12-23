@@ -69,6 +69,7 @@ def test_describe_work_order_uses_readable_labels():
         priority="urgent",
         status="in_progress",
         created_at=datetime(2026, 12, 1, tzinfo=UTC),
+        created_by="engineer",
     )
 
     assert describe_work_order(order) == (

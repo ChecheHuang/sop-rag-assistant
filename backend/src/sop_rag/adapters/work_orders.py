@@ -10,7 +10,7 @@ from sop_rag.domain.work_orders import (
     WorkOrderFilter,
 )
 
-COLUMNS = "order_no, machine_id, description, priority, status, created_at"
+COLUMNS = "order_no, machine_id, description, priority, status, created_at, created_by"
 MAX_RESULTS = 20
 
 
@@ -43,18 +43,19 @@ def find_unresolved(*, conn: psycopg.Connection, machine_id: str) -> list[WorkOr
     return [WorkOrder(*row) for row in rows]
 
 
-def create(*, conn: psycopg.Connection, order: NewWorkOrder) -> WorkOrder:
+def create(*, conn: psycopg.Connection, order: NewWorkOrder, created_by: str) -> WorkOrder:
     try:
         # 巢狀交易（savepoint）：外鍵檢查失敗只回復這一筆，同一條連線後面還能繼續查詢
         with conn.transaction():
             row = conn.execute(
-                "INSERT INTO work_orders (machine_id, description, priority)"
-                f" VALUES (%(machine_id)s, %(description)s, %(priority)s) RETURNING {COLUMNS}",
-                vars(order),
+                "INSERT INTO work_orders (machine_id, description, priority, created_by)"
+                " VALUES (%(machine_id)s, %(description)s, %(priority)s, %(created_by)s)"
+                f" RETURNING {COLUMNS}",
+                {**vars(order), "created_by": created_by},
             ).fetchone()
     except errors.ForeignKeyViolation as error:
         raise UnknownMachineError(order.machine_id) from error
-    # 開單成立就立刻提交：模型接下來會告訴使用者單號，不能因為後面串流中斷而回復
+    # 開單成立就立刻提交：接下來會把單號告訴使用者，不能因為後面的步驟出錯而回復
     conn.commit()
     return WorkOrder(*row)
 

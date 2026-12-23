@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
-import type { DocumentInfo } from '../types'
+import { AUDIENCES, audienceLabel, can, MANAGE_DOCUMENTS } from '../lib/roles'
+import type { DocumentInfo, User } from '../types'
 
 const ACCEPT = '.pdf,.docx,.xlsx,.md,.markdown,.txt'
 
@@ -11,15 +12,23 @@ const FORMAT_LABELS: Record<string, string> = {
   txt: '文字',
 }
 
-type UploadStatus = { filename: string; state: 'uploading' | 'done' | 'error'; message?: string }
+type UploadStatus = {
+  filename: string
+  state: 'uploading' | 'done' | 'error'
+  message?: string
+}
 
 type Props = {
+  user: User
   documents: DocumentInfo[]
-  onUpload: (file: File) => Promise<void>
+  onLogout: () => void
+  onUpload: (upload: { file: File; allowedRoles: string[] }) => Promise<void>
   onDelete: (document: DocumentInfo) => Promise<void>
 }
 
-export function DocumentPanel({ documents, onUpload, onDelete }: Props) {
+export function DocumentPanel({ user, documents, onLogout, onUpload, onDelete }: Props) {
+  const canManage = can(user, MANAGE_DOCUMENTS)
+  const [audienceIndex, setAudienceIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const [isDragging, setIsDragging] = useState(false)
   const [uploads, setUploads] = useState<UploadStatus[]>([])
@@ -33,48 +42,74 @@ export function DocumentPanel({ documents, onUpload, onDelete }: Props) {
     await files.reduce(async (previous, file) => {
       await previous
       try {
-        await onUpload(file)
+        await onUpload({ file, allowedRoles: AUDIENCES[audienceIndex].roles })
         updateUpload(file.name, { state: 'done' })
       } catch (error) {
-        updateUpload(file.name, { state: 'error', message: (error as Error).message })
+        updateUpload(file.name, {
+          state: 'error',
+          message: (error as Error).message,
+        })
       }
     }, Promise.resolve())
   }
 
   return (
     <aside className="panel documents">
-      <h2>文件</h2>
-      <div
-        className={`dropzone${isDragging ? ' dragging' : ''}`}
-        role="button"
-        tabIndex={0}
-        onClick={() => inputRef.current?.click()}
-        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && inputRef.current?.click()}
-        onDragOver={(e) => {
-          e.preventDefault()
-          setIsDragging(true)
-        }}
-        onDragLeave={() => setIsDragging(false)}
-        onDrop={(e) => {
-          e.preventDefault()
-          setIsDragging(false)
-          uploadFiles([...e.dataTransfer.files])
-        }}
-      >
-        <strong>拖曳檔案到這裡，或點擊選擇</strong>
-        <span>PDF、Word、Excel、Markdown、純文字；同檔名會取代舊版</span>
-        <input
-          ref={inputRef}
-          type="file"
-          accept={ACCEPT}
-          multiple
-          hidden
-          onChange={(e) => {
-            uploadFiles([...(e.target.files ?? [])])
-            e.target.value = ''
-          }}
-        />
+      <div className="user-bar">
+        <div>
+          <strong>{user.display_name}</strong>
+          <span>{user.role_label}</span>
+        </div>
+        <button type="button" onClick={onLogout}>
+          登出
+        </button>
       </div>
+      <h2>文件</h2>
+      {canManage && (
+        <>
+          <div
+            className={`dropzone${isDragging ? ' dragging' : ''}`}
+            role="button"
+            tabIndex={0}
+            onClick={() => inputRef.current?.click()}
+            onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && inputRef.current?.click()}
+            onDragOver={(e) => {
+              e.preventDefault()
+              setIsDragging(true)
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault()
+              setIsDragging(false)
+              uploadFiles([...e.dataTransfer.files])
+            }}
+          >
+            <strong>拖曳檔案到這裡，或點擊選擇</strong>
+            <span>PDF、Word、Excel、Markdown、純文字；同檔名會取代舊版</span>
+            <input
+              ref={inputRef}
+              type="file"
+              accept={ACCEPT}
+              multiple
+              hidden
+              onChange={(e) => {
+                uploadFiles([...(e.target.files ?? [])])
+                e.target.value = ''
+              }}
+            />
+          </div>
+          <label className="audience">
+            誰看得到接下來上傳的文件
+            <select value={audienceIndex} onChange={(e) => setAudienceIndex(Number(e.target.value))}>
+              {AUDIENCES.map((audience, index) => (
+                <option key={audience.label} value={index}>
+                  {audience.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      )}
 
       {uploads.length > 0 && (
         <ul className="uploads" aria-live="polite">
@@ -90,7 +125,9 @@ export function DocumentPanel({ documents, onUpload, onDelete }: Props) {
       )}
 
       {documents.length === 0 ? (
-        <p className="empty">還沒有文件。先上傳一份 SOP，再到右邊提問。</p>
+        <p className="empty">
+          {canManage ? '還沒有文件。先上傳一份 SOP，再到右邊提問。' : '還沒有你看得到的文件，請文件管理員上傳。'}
+        </p>
       ) : (
         <ul className="document-list">
           {documents.map((doc) => (
@@ -102,16 +139,19 @@ export function DocumentPanel({ documents, onUpload, onDelete }: Props) {
                 <span className="meta">
                   {FORMAT_LABELS[doc.format] ?? doc.format}・{doc.chunk_count} 個切塊
                 </span>
+                {doc.allowed_roles && <span className="restricted">{audienceLabel(doc.allowed_roles)}</span>}
               </div>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={`刪除 ${doc.filename}`}
-                title="刪除"
-                onClick={() => window.confirm(`確定刪除「${doc.filename}」？`) && onDelete(doc)}
-              >
-                ✕
-              </button>
+              {canManage && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={`刪除 ${doc.filename}`}
+                  title="刪除"
+                  onClick={() => window.confirm(`確定刪除「${doc.filename}」？`) && onDelete(doc)}
+                >
+                  ✕
+                </button>
+              )}
             </li>
           ))}
         </ul>

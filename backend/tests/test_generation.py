@@ -33,17 +33,19 @@ def test_model_name_follows_provider():
     ("provider", "message"),
     [("claude", "ANTHROPIC_API_KEY"), ("gemini", "GEMINI_API_KEY")],
 )
-def test_agent_chat_without_key_raises_provider_specific_error(provider, message, monkeypatch):
+def test_agent_chat_without_key_raises_provider_specific_error(
+    provider, message, monkeypatch, engineer
+):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    chat = build_agent_chat(settings(llm_provider=provider))
+    chat = build_agent_chat(settings=settings(llm_provider=provider), user=engineer)
 
     with pytest.raises(LlmError, match=message):
         list(chat.stream_turn(chat.start("問題")))
 
 
 @pytest.mark.parametrize("provider", ["claude", "gemini"])
-def test_agent_chat_appends_model_turn_then_all_tool_results(provider):
-    chat = build_agent_chat(settings(llm_provider=provider))
+def test_agent_chat_appends_model_turn_then_all_tool_results(provider, engineer):
+    chat = build_agent_chat(settings=settings(llm_provider=provider), user=engineer)
     history = chat.start("問題")
     calls = [ToolCall(id=f"c{n}", name="find_work_orders", arguments={}) for n in (1, 2)]
     outcomes = [

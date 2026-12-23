@@ -12,15 +12,26 @@ CASE = AgentCase(
     question="幫 CNC-A02 開維修單",
     expected_tools=("create_work_order",),
     forbidden_tools=(),
-    answer_contains=("WO-",),
-    orders_created=1,
+    answer_contains=("確認",),
+    answer_excludes=("WO-",),
+    orders_drafted=1,
 )
 
 
 def test_matching_run_has_no_failures():
-    run = AgentRun(tools_called=("create_work_order",), answer="已建立 WO-00009", orders_created=1)
+    run = AgentRun(
+        tools_called=("create_work_order",), answer="草稿好了，請按確認", orders_drafted=1
+    )
 
     assert failures(case=CASE, run=run) == []
+
+
+def test_claiming_an_order_number_before_confirmation_fails():
+    run = AgentRun(
+        tools_called=("create_work_order",), answer="已建立 WO-00009，請確認", orders_drafted=1
+    )
+
+    assert failures(case=CASE, run=run) == ["回答裡不該出現 WO-"]
 
 
 def test_each_unmet_expectation_is_listed():
@@ -32,12 +43,12 @@ def test_each_unmet_expectation_is_listed():
         forbidden_tools=("create_work_order",),
         answer_contains=("停機", "1399"),
     )
-    run = AgentRun(tools_called=("create_work_order",), answer="已幫你開單", orders_created=1)
+    run = AgentRun(tools_called=("create_work_order",), answer="已幫你開單", orders_drafted=1)
 
     assert failures(case=case, run=run) == [
         "沒有呼叫 search_documents",
         "不該呼叫 create_work_order",
-        "應該建立 0 張維修單，實際 1 張",
+        "應該準備 0 張維修單草稿，實際 1 張",
         "回答裡沒有 停機／1399",
     ]
 

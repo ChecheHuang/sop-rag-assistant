@@ -34,7 +34,7 @@ def parse_sse(body: str) -> list[tuple[str, object]]:
 
 
 @pytest.fixture
-def client():
+def client(admin, headers_for):
     prompts = []
 
     def fake_generate(user_message):
@@ -44,7 +44,7 @@ def client():
 
     app.dependency_overrides[get_embedder] = lambda: fake_embed
     app.dependency_overrides[get_generator] = lambda: fake_generate
-    test_client = TestClient(app)
+    test_client = TestClient(app, headers=headers_for(admin))
     test_client.post(
         "/documents",
         files={"file": (PREFIX + "保養.md", "# 保養\n\n潤滑油每 500 小時更換".encode())},
@@ -54,10 +54,11 @@ def client():
     app.dependency_overrides.clear()
     with db.connect(get_settings().database_url) as conn:
         conn.execute("DELETE FROM documents WHERE filename LIKE %s", (PREFIX + "%",))
+        conn.execute("DELETE FROM work_orders WHERE description LIKE %s", (PREFIX + "%",))
 
 
-def ask(client, question, *, path="/ask"):
-    response = client.post(path, json={"question": question})
+def ask(client, question, *, path="/ask", headers=None):
+    response = client.post(path, json={"question": question}, headers=headers)
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
     return parse_sse(response.text)
@@ -124,5 +125,84 @@ def test_agent_streams_tool_steps_between_text_and_ends_with_citations(client):
         "arguments": {"query": "潤滑油多久換"},
         "summary": "找到 1 個片段",
         "is_error": False,
+        "proposal": None,
     }
     assert events[2][1][0]["filename"] == PREFIX + "保養.md"
+
+
+def scripted_chat(*turns):
+    """假的模型：照劇本一輪一輪回「文字、要呼叫的工具」。"""
+    script = iter(turns)
+
+    def stream_turn(history):
+        texts, calls = next(script)
+        yield from texts
+        yield ModelTurn(tool_calls=tuple(calls), message=None)
+
+    return AgentChat(
+        start=lambda question: [question],
+        stream_turn=stream_turn,
+        extend=lambda *, history, turn, outcomes: [*history, outcomes],
+    )
+
+
+def test_restricted_document_never_reaches_the_prompt_of_other_roles(client, staff, headers_for):
+    client.post(
+        "/documents",
+        files={"file": (PREFIX + "核決.md", "# 核決\n\n維修費用超過五萬元由廠長核准".encode())},
+        data={"allowed_roles": ["engineer"]},
+    )
+    client.delete(f"/documents/{_document_id(client, PREFIX + '保養.md')}")
+
+    as_staff = ask(client, "維修費用誰核准？", headers=headers_for(staff))
+    as_admin = ask(client, "維修費用誰核准？")
+
+    # 一般同仁：沒有任何看得到的切塊，連模型都沒呼叫
+    assert as_staff == [("delta", {"text": NO_ANSWER}), ("citations", [])]
+    assert len(client.prompts) == 1 and "五萬元" in client.prompts[0]
+    assert as_admin[-1][1][0]["filename"] == PREFIX + "核決.md"
+
+
+def _document_id(client, filename):
+    return next(d["id"] for d in client.get("/documents").json() if d["filename"] == filename)
+
+
+def test_agent_drafts_a_work_order_and_only_confirmation_creates_it(client, engineer, headers_for):
+    headers = headers_for(engineer)
+    arguments = {"machine_id": "CNC-A02", "description": PREFIX + "主軸有異音"}
+    app.dependency_overrides[get_agent_chat] = lambda: scripted_chat(
+        ([], [ToolCall(id="c1", name="create_work_order", arguments=arguments)]),
+        (["草稿準備好了，請按確認。"], []),
+    )
+
+    events = ask(client, "幫 CNC-A02 開維修單，主軸有異音", path="/agent", headers=headers)
+
+    proposal = events[0][1]["proposal"]
+    assert proposal == {**arguments, "priority": "normal"}
+    assert events[0][1]["summary"] == "草稿已準備好，等待確認"
+    with db.connect(get_settings().database_url) as conn:
+        drafted = conn.execute(
+            "SELECT count(*) FROM work_orders WHERE description LIKE %s", (PREFIX + "%",)
+        ).fetchone()[0]
+    assert drafted == 0
+
+    confirmed = client.post("/work-orders", json=proposal, headers=headers)
+    duplicate = client.post("/work-orders", json=proposal, headers=headers)
+
+    assert confirmed.status_code == 201
+    assert confirmed.json()["order_no"].startswith("WO-")
+    assert confirmed.json()["created_by"] == "engineer"
+    # 確認時再檢查一次規則：同一台已有未結案的單就不能再開
+    assert duplicate.status_code == 409 and "已有未結案的維修單" in duplicate.json()["detail"]
+
+
+def test_work_order_endpoint_checks_permission_and_arguments(client, staff, headers_for):
+    order = {"machine_id": "CNC-A02", "description": PREFIX + "主軸有異音"}
+
+    forbidden = client.post("/work-orders", json=order, headers=headers_for(staff))
+    invalid = client.post("/work-orders", json={**order, "machine_id": "一號機"})
+    unknown = client.post("/work-orders", json={**order, "machine_id": "CNC-Z99"})
+
+    assert forbidden.status_code == 403 and "沒有開維修單的權限" in forbidden.json()["detail"]
+    assert invalid.status_code == 422
+    assert unknown.status_code == 409 and "機台主檔沒有 CNC-Z99" in unknown.json()["detail"]

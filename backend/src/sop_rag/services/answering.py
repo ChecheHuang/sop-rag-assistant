@@ -30,11 +30,12 @@ def answer_question(
     question: str,
     embed: Embedder,
     generate: Generator,
+    role: str,
     top_k: int,
     min_score: float,
 ) -> Iterator[AnswerEvent]:
     hits = find_relevant_hits(
-        conn=conn, question=question, embed=embed, top_k=top_k, min_score=min_score
+        conn=conn, question=question, embed=embed, role=role, top_k=top_k, min_score=min_score
     )
     if not hits:
         # 沒有夠相關的切塊就不呼叫 Claude：省錢，也杜絕模型自己編答案

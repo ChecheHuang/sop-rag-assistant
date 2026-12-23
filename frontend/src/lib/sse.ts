@@ -17,15 +17,27 @@ const parseBlock = (block: string): RawEvent => {
   const lines = block.split('\n')
   const field = (name: string) =>
     lines.filter((line) => line.startsWith(`${name}:`)).map((line) => line.slice(name.length + 1).trimStart())
-  return { event: field('event')[0] ?? 'message', data: field('data').join('\n') }
+  return {
+    event: field('event')[0] ?? 'message',
+    data: field('data').join('\n'),
+  }
 }
 
 export const toAnswerEvent = ({ event, data }: RawEvent): AnswerEvent | null => {
   const payload = JSON.parse(data)
   if (event === 'delta') return { type: 'delta', text: payload.text }
   if (event === 'tool') {
-    const { name, arguments: args, summary, is_error: isError } = payload
-    return { type: 'tool', step: { name, arguments: args, summary, isError } }
+    const { name, arguments: args, summary, is_error: isError, proposal } = payload
+    return {
+      type: 'tool',
+      step: {
+        name,
+        arguments: args,
+        summary,
+        isError,
+        proposal: proposal ?? null,
+      },
+    }
   }
   if (event === 'citations') return { type: 'citations', citations: payload }
   if (event === 'error') return { type: 'error', message: payload.message }

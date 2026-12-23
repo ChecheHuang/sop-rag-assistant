@@ -35,6 +35,7 @@ class WorkOrder:
     priority: str
     status: str
     created_at: datetime
+    created_by: str
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,10 @@ def describe_work_order(order: WorkOrder) -> str:
         f"｜{PRIORITY_LABELS[order.priority]}｜{order.created_at:%Y-%m-%d} 建立"
         f"｜{order.description}"
     )
+
+
+def describe_new_work_order(order: NewWorkOrder) -> str:
+    return f"機台 {order.machine_id}｜{PRIORITY_LABELS[order.priority]}｜{order.description}"
 
 
 def _machine_id(value: object) -> str:

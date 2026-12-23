@@ -21,6 +21,7 @@ import psycopg
 from sop_rag.adapters import db, document_store, embedding
 from sop_rag.adapters.llm import LlmRateLimitError
 from sop_rag.config import get_settings
+from sop_rag.domain.auth import ADMIN, document_audience
 from sop_rag.domain.evaluation import (
     EvalQuestion,
     first_relevant_rank,
@@ -35,6 +36,7 @@ from sop_rag.services.answering import AnswerCitations, AnswerDelta, answer_ques
 from sop_rag.services.generation import build_generator, model_name
 from sop_rag.services.ingestion import ingest_document
 from sop_rag.services.retrieval import retrieve_hybrid, retrieve_vector
+from sop_rag.services.seeding import restricted_roles, seed_files
 
 ROOT = Path(__file__).resolve().parents[2]
 QUESTIONS_FILE = ROOT / "eval" / "questions.toml"
@@ -43,6 +45,8 @@ SAMPLES_DIR = ROOT / "samples"
 # MRR 只看前 10 名：排在更後面的切塊實際上不會被放進 prompt
 RANK_DEPTH = 10
 RECALL_KS = (1, 3, 5)
+# 評估的是檢索品質，不是權限：用看得到全部文件的角色跑
+EVALUATION_ROLE = ADMIN
 # 超過頻率限制時等多久再重試（Gemini 免費版以分鐘計算額度）
 RATE_LIMIT_WAIT_SECONDS = 60
 RATE_LIMIT_RETRIES = 3
@@ -69,7 +73,13 @@ def evaluate_strategy(
     settings = get_settings()
 
     def run(question: EvalQuestion, vector: Sequence[float]) -> QuestionResult:
-        ranked = retrieve(conn=conn, question=question.question, embedding=vector, limit=RANK_DEPTH)
+        ranked = retrieve(
+            conn=conn,
+            question=question.question,
+            embedding=vector,
+            role=EVALUATION_ROLE,
+            limit=RANK_DEPTH,
+        )
         context = relevant_hits(
             ranked[: settings.retrieval_top_k], min_score=settings.min_relevance_score
         )
@@ -152,6 +162,7 @@ def run_llm(
                     question=question.question,
                     embed=embed,
                     generate=generate,
+                    role=EVALUATION_ROLE,
                     top_k=settings.retrieval_top_k,
                     min_score=settings.min_relevance_score,
                 )
@@ -220,17 +231,18 @@ def main() -> None:
     embed = partial(embedding.embed_texts, model_name=settings.embedding_model)
 
     with db.connect(settings.database_url) as conn:
-        sample_files = sorted(p for p in SAMPLES_DIR.iterdir() if p.is_file())
+        sample_files = seed_files([SAMPLES_DIR])
+        access = restricted_roles(SAMPLES_DIR)
         for path in sample_files:
             ingest_document(
                 conn=conn,
                 filename=path.name,
                 data=path.read_bytes(),
                 embed=lambda t: embed(texts=t),
+                allowed_roles=document_audience(access.get(path.name)),
             )
-        others = {d.filename for d in document_store.list_documents(conn)} - {
-            p.name for p in sample_files
-        }
+        visible = document_store.list_documents(conn=conn, role=EVALUATION_ROLE)
+        others = {d.filename for d in visible} - {p.name for p in sample_files}
         if others:
             print(
                 f"注意：資料庫裡還有範例以外的文件，會影響評估結果：{sorted(others)}",

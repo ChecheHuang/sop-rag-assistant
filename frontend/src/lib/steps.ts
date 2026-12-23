@@ -9,7 +9,8 @@ const ACTIONS: Record<string, (args: Record<string, unknown>) => string> = {
     const conditions = [text(args.order_no), text(args.machine_id)].filter(Boolean).join('、')
     return conditions ? `查詢維修單（${conditions}）` : '查詢維修單'
   },
-  create_work_order: (args) => `建立維修單（${text(args.machine_id)}）`,
+  // 助理只準備草稿，使用者按確認才會成立
+  create_work_order: (args) => `準備維修單草稿（${text(args.machine_id)}）`,
 }
 
 export const describeStep = (step: ToolStep): string => ACTIONS[step.name]?.(step.arguments) ?? step.name

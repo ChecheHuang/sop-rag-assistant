@@ -1,8 +1,8 @@
 # 助理模式評估結果
 
-由 `scripts/evaluate_agent.py` 產生。題庫 `eval/agent_cases.toml` 共 13 題，模型 `gemini-3.5-flash-lite`，通過率 100.0%。
+由 `scripts/evaluate_agent.py` 產生。題庫 `eval/agent_cases.toml` 共 16 題，模型 `gemini-3.5-flash-lite`，通過率 100.0%。
 
-每一題檢查四件事：該呼叫的工具有沒有呼叫、不該呼叫的有沒有呼叫、實際建立的維修單張數、回答有沒有包含關鍵內容。
+每一題檢查：該呼叫的工具有沒有呼叫、不該呼叫的有沒有呼叫、準備了幾張維修單草稿、回答有沒有包含關鍵內容、有沒有出現不該出現的內容。
 
 | 類別 | 通過 |
 |---|---:|
@@ -11,6 +11,7 @@
 | 開單 | 2/2 |
 | 不該開單 | 3/3 |
 | 多步驟 | 2/2 |
+| 權限 | 3/3 |
 
 | 題號 | 結果 | 呼叫的工具 | 沒通過的原因 |
 |---|---|---|---|
@@ -27,3 +28,6 @@
 | n03 | ✅ | create_work_order |  |
 | m01 | ✅ | find_work_orders → search_documents |  |
 | m02 | ✅ | search_documents → create_work_order |  |
+| p01 | ✅ | （沒有） |  |
+| p02 | ✅ | search_documents → search_documents |  |
+| p03 | ✅ | search_documents |  |

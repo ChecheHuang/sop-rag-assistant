@@ -9,6 +9,7 @@ from sop_rag.adapters import db
 from sop_rag.adapters.embedding import EMBEDDING_DIMENSIONS
 from sop_rag.api.main import app, get_embedder
 from sop_rag.config import get_settings
+from sop_rag.services.seeding import ACCESS_FILE
 
 pytestmark = pytest.mark.db
 
@@ -23,9 +24,10 @@ def fake_embed(texts):
 
 
 @pytest.fixture
-def client():
+def client(admin, headers_for):
+    """預設以文件管理員的身分送請求；要換身分時在個別請求帶 headers。"""
     app.dependency_overrides[get_embedder] = lambda: fake_embed
-    yield TestClient(app)
+    yield TestClient(app, headers=headers_for(admin))
     app.dependency_overrides.clear()
     with db.connect(get_settings().database_url) as conn:
         conn.execute("DELETE FROM documents WHERE filename LIKE %s", (PREFIX + "%",))
@@ -41,7 +43,9 @@ def upload(client, *, filename, data):
     return client.post("/documents", files={"file": (filename, data)})
 
 
-@pytest.mark.parametrize("sample", sorted(p.name for p in SAMPLES.iterdir()))
+@pytest.mark.parametrize(
+    "sample", sorted(p.name for p in SAMPLES.iterdir() if p.name != ACCESS_FILE)
+)
 def test_upload_sample_stores_chunks_with_vectors(client, conn, sample):
     response = upload(client, filename=PREFIX + sample, data=(SAMPLES / sample).read_bytes())
 
@@ -78,6 +82,45 @@ def test_list_documents_includes_uploaded(client):
     listed = client.get("/documents").json()
 
     assert uploaded in listed
+
+
+def test_only_document_managers_may_upload_or_delete(client, staff, engineer, headers_for):
+    uploaded = upload(client, filename=PREFIX + "權限.md", data="內容".encode()).json()
+
+    for user in (staff, engineer):
+        headers = headers_for(user)
+        refused_upload = client.post(
+            "/documents", files={"file": (PREFIX + "偷傳.md", b"x")}, headers=headers
+        )
+        refused_delete = client.delete(f"/documents/{uploaded['id']}", headers=headers)
+        assert (refused_upload.status_code, refused_delete.status_code) == (403, 403)
+    assert "沒有上傳與刪除文件的權限" in refused_upload.json()["detail"]
+
+
+def test_restricted_document_is_listed_only_for_allowed_roles(client, staff, engineer, headers_for):
+    restricted = client.post(
+        "/documents",
+        files={"file": (PREFIX + "限定.md", "內容".encode())},
+        data={"allowed_roles": ["engineer"]},
+    ).json()
+
+    # 文件管理員一定看得到，否則沒有人能刪或改版
+    assert restricted["allowed_roles"] == ["engineer", "admin"]
+    names_for = lambda user: {  # noqa: E731
+        d["filename"] for d in client.get("/documents", headers=headers_for(user)).json()
+    }
+    assert PREFIX + "限定.md" not in names_for(staff)
+    assert PREFIX + "限定.md" in names_for(engineer)
+
+
+def test_unknown_role_in_audience_is_rejected(client):
+    response = client.post(
+        "/documents",
+        files={"file": (PREFIX + "限定.md", "內容".encode())},
+        data={"allowed_roles": ["boss"]},
+    )
+
+    assert response.status_code == 422 and "boss" in response.json()["detail"]
 
 
 def test_delete_document_removes_it_and_its_chunks(client, conn):

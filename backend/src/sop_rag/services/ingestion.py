@@ -26,8 +26,14 @@ def clean_filename(raw: str | None) -> str:
 
 
 def ingest_document(
-    *, conn: psycopg.Connection, filename: str, data: bytes, embed: Embedder
+    *,
+    conn: psycopg.Connection,
+    filename: str,
+    data: bytes,
+    embed: Embedder,
+    allowed_roles: Sequence[str] | None = None,
 ) -> StoredDocument:
+    """allowed_roles：限定可看的角色，None 代表所有登入者；先用 document_audience 驗證再傳入。"""
     fmt = detect_format(filename)
     try:
         sections = parse_document(filename=filename, data=data)
@@ -43,4 +49,5 @@ def ingest_document(
         fmt=fmt,
         chunks=chunks,
         embeddings=embed([chunk.content for chunk in chunks]),
+        allowed_roles=allowed_roles,
     )

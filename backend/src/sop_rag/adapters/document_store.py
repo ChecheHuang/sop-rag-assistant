@@ -9,6 +9,8 @@ from psycopg.types.json import Jsonb
 
 from sop_rag.domain.chunking import Chunk
 
+COLUMNS = "id, filename, format, uploaded_at, chunk_count, allowed_roles"
+
 
 @dataclass(frozen=True)
 class StoredDocument:
@@ -17,6 +19,8 @@ class StoredDocument:
     format: str
     uploaded_at: datetime
     chunk_count: int
+    # 限定可看的角色；None 代表所有登入者
+    allowed_roles: tuple[str, ...] | None
 
 
 def replace_document(
@@ -26,6 +30,7 @@ def replace_document(
     fmt: str,
     chunks: Sequence[Chunk],
     embeddings: Sequence[Sequence[float]],
+    allowed_roles: Sequence[str] | None,
 ) -> StoredDocument:
     """同檔名的舊文件（連同切塊）刪掉再寫入新的；在同一個交易裡，失敗時舊資料不受影響。"""
     if len(chunks) != len(embeddings):
@@ -33,11 +38,11 @@ def replace_document(
     with conn.transaction():
         conn.execute("DELETE FROM documents WHERE filename = %s", (filename,))
         row = conn.execute(
-            "INSERT INTO documents (filename, format, chunk_count) VALUES (%s, %s, %s)"
-            " RETURNING id, filename, format, uploaded_at, chunk_count",
-            (filename, fmt, len(chunks)),
+            "INSERT INTO documents (filename, format, chunk_count, allowed_roles)"
+            f" VALUES (%s, %s, %s, %s) RETURNING {COLUMNS}",
+            (filename, fmt, len(chunks), None if allowed_roles is None else list(allowed_roles)),
         ).fetchone()
-        document = StoredDocument(*row)
+        document = _stored(row)
         with conn.cursor() as cur:
             cur.executemany(
                 "INSERT INTO chunks (document_id, chunk_index, content, source, embedding)"
@@ -50,12 +55,24 @@ def replace_document(
     return document
 
 
-def list_documents(conn: psycopg.Connection) -> list[StoredDocument]:
+def list_documents(*, conn: psycopg.Connection, role: str) -> list[StoredDocument]:
+    """這個角色看得到的文件。"""
     rows = conn.execute(
-        "SELECT id, filename, format, uploaded_at, chunk_count FROM documents"
-        " ORDER BY uploaded_at DESC, id DESC"
+        f"SELECT {COLUMNS} FROM documents"
+        " WHERE allowed_roles IS NULL OR %s = ANY(allowed_roles)"
+        " ORDER BY uploaded_at DESC, id DESC",
+        (role,),
     ).fetchall()
-    return [StoredDocument(*row) for row in rows]
+    return [_stored(row) for row in rows]
+
+
+def has_documents(conn: psycopg.Connection) -> bool:
+    return conn.execute("SELECT EXISTS (SELECT 1 FROM documents)").fetchone()[0]
+
+
+def _stored(row: tuple) -> StoredDocument:
+    *fields, allowed_roles = row
+    return StoredDocument(*fields, None if allowed_roles is None else tuple(allowed_roles))
 
 
 def delete_document(*, conn: psycopg.Connection, document_id: int) -> bool:

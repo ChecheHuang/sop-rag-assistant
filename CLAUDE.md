@@ -43,7 +43,9 @@ npm run build && npm run lint
 
 - 核心邏輯（`backend/src/sop_rag/domain/`）全部是純函式，不碰 I/O；資料庫、模型、Claude API 都放在 `adapters/`，由 `services/` 編排。
 - 測試以 `domain/` 與 `parsers/` 的純函式為主，不需要 mock。
-- 助理的工具：規格放 `domain/tools.py`、實作放 `services/tools.py`，`/agent` 與 MCP server 共用；模型給的引數一律先驗證，寫入類工具的限制寫在程式或資料庫，不只寫在 prompt。
+- 助理的工具：規格放 `domain/tools.py`、實作放 `services/tools.py`，`/agent` 與 MCP server 共用；模型給的引數一律先驗證，寫入類工具的限制寫在程式或資料庫，不只寫在 prompt。`/agent` 的寫入工具只出草稿，使用者確認後才由一般的 API 寫入。
+- 權限：角色與權限的對照表在 `domain/auth.py`，新增權限改這張表，不要在路由或工具裡寫 `if role == ...`。文件的可見範圍一律在 SQL 過濾（`adapters/chunk_search.py` 的 `VISIBLE`），新增任何會讀切塊的查詢都要帶上。
+- 示範帳號 `staff`／`engineer`／`admin`，密碼是 `demo-` 加帳號；測試用 `tests/conftest.py` 的 `headers_for` 取得登入標頭。
 - 前端：不能用 React 狀態的純邏輯放 `frontend/src/lib/`（附 vitest 測試）；呼叫後端集中在 `src/api.ts`。
 - 兩個以上參數一律用具名參數（Python 用 keyword-only，`def f(*, a, b)`）。
 - 只在複雜邏輯加註解，註解寫「為什麼」，用正體中文；README 也用正體中文。

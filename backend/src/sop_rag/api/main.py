@@ -1,17 +1,36 @@
-from collections.abc import Iterator
-from datetime import datetime
+from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta
 from typing import Annotated
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Response, UploadFile, status
+from fastapi import Depends, FastAPI, Form, HTTPException, Response, UploadFile, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, StringConstraints
 
 from sop_rag.adapters import db, document_store, embedding, llm
 from sop_rag.adapters.document_store import StoredDocument
 from sop_rag.config import get_settings
+from sop_rag.domain.auth import (
+    CREATE_WORK_ORDERS,
+    MANAGE_DOCUMENTS,
+    PERMISSION_LABELS,
+    ROLE_LABELS,
+    ROLE_PERMISSIONS,
+    InvalidAudienceError,
+    User,
+    can,
+    document_audience,
+)
 from sop_rag.domain.prompting import Citation
+from sop_rag.domain.work_orders import (
+    InvalidWorkOrderError,
+    NewWorkOrder,
+    WorkOrder,
+    new_work_order,
+)
 from sop_rag.parsers import UnsupportedFormatError
+from sop_rag.services import auth
 from sop_rag.services.agent import (
     AgentChat,
     AgentEvent,
@@ -27,26 +46,61 @@ from sop_rag.services.ingestion import (
     clean_filename,
     ingest_document,
 )
-from sop_rag.services.tools import build_executor
+from sop_rag.services.tools import build_executor, draft_order
+from sop_rag.services.work_orders import WorkOrderRejectedError, open_work_order
 
 app = FastAPI(title="SOP 文件問答助理")
-
-
-class DocumentOut(BaseModel):
-    id: int
-    filename: str
-    format: str
-    uploaded_at: datetime
-    chunk_count: int
-
-    @classmethod
-    def of(cls, document: StoredDocument) -> "DocumentOut":
-        return cls(**vars(document))
+# auto_error=False：沒帶 token 時由我們自己回 401 與中文訊息
+bearer = HTTPBearer(auto_error=False)
 
 
 def get_conn() -> Iterator[psycopg.Connection]:
     with db.connect(get_settings().database_url) as conn:
         yield conn
+
+
+Conn = Annotated[psycopg.Connection, Depends(get_conn)]
+
+
+def current_user(
+    conn: Conn, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
+) -> User:
+    unauthorized = HTTPException(
+        status.HTTP_401_UNAUTHORIZED,
+        "請先登入",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    if credentials is None:
+        raise unauthorized
+    try:
+        return auth.authenticate(
+            conn=conn,
+            token=credentials.credentials,
+            key=auth.signing_key(get_settings().auth_secret),
+        )
+    except auth.InvalidTokenError as error:
+        raise unauthorized from error
+
+
+CurrentUser = Annotated[User, Depends(current_user)]
+
+
+def require(permission: str) -> Callable[[User], User]:
+    """路由的依賴：登入者沒有這項權限就回 403。"""
+
+    def allowed_user(user: CurrentUser) -> User:
+        if not can(user, permission):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                f"{ROLE_LABELS[user.role]}沒有{PERMISSION_LABELS[permission]}的權限",
+            )
+        return user
+
+    return allowed_user
+
+
+DocumentManager = Annotated[User, Depends(require(MANAGE_DOCUMENTS))]
+OrderCreator = Annotated[User, Depends(require(CREATE_WORK_ORDERS))]
 
 
 def get_embedder() -> Embedder:
@@ -58,11 +112,10 @@ def get_generator() -> Generator:
     return build_generator(get_settings())
 
 
-def get_agent_chat() -> AgentChat:
-    return build_agent_chat(get_settings())
+def get_agent_chat(user: CurrentUser) -> AgentChat:
+    return build_agent_chat(settings=get_settings(), user=user)
 
 
-Conn = Annotated[psycopg.Connection, Depends(get_conn)]
 Embed = Annotated[Embedder, Depends(get_embedder)]
 
 
@@ -71,9 +124,77 @@ def health(conn: Conn) -> dict[str, str]:
     return {"status": "ok", "database": "ok" if db.is_alive(conn) else "error"}
 
 
+class LoginIn(BaseModel):
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+    password: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+
+
+class UserOut(BaseModel):
+    username: str
+    display_name: str
+    role: str
+    role_label: str
+    # 前端依它決定要不要顯示上傳、開單這些操作；真正的把關仍在後端
+    permissions: list[str]
+
+    @classmethod
+    def of(cls, user: User) -> "UserOut":
+        return cls(
+            **vars(user),
+            role_label=ROLE_LABELS[user.role],
+            permissions=sorted(ROLE_PERMISSIONS[user.role]),
+        )
+
+
+class LoginOut(BaseModel):
+    token: str
+    user: UserOut
+
+
+@app.post("/auth/login")
+def login(body: LoginIn, conn: Conn) -> LoginOut:
+    settings = get_settings()
+    try:
+        token, user = auth.login(
+            conn=conn,
+            username=body.username,
+            password=body.password,
+            key=auth.signing_key(settings.auth_secret),
+            valid_for=timedelta(minutes=settings.auth_token_minutes),
+        )
+    except auth.InvalidCredentialsError as error:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "帳號或密碼不正確") from error
+    return LoginOut(token=token, user=UserOut.of(user))
+
+
+@app.get("/auth/me")
+def me(user: CurrentUser) -> UserOut:
+    return UserOut.of(user)
+
+
+class DocumentOut(BaseModel):
+    id: int
+    filename: str
+    format: str
+    uploaded_at: datetime
+    chunk_count: int
+    # 限定可看的角色；null 代表所有登入者
+    allowed_roles: list[str] | None
+
+    @classmethod
+    def of(cls, document: StoredDocument) -> "DocumentOut":
+        return cls(**vars(document))
+
+
 # 用同步 def：向量化吃 CPU、psycopg 是同步連線，FastAPI 會丟到 thread pool 執行，不卡住事件迴圈
 @app.post("/documents", status_code=status.HTTP_201_CREATED)
-def upload_document(file: UploadFile, conn: Conn, embed: Embed) -> DocumentOut:
+def upload_document(
+    file: UploadFile,
+    conn: Conn,
+    embed: Embed,
+    _: DocumentManager,
+    allowed_roles: Annotated[list[str] | None, Form()] = None,
+) -> DocumentOut:
     max_bytes = get_settings().max_upload_bytes
     # 多讀 1 byte 就能判斷是否超過上限，不必把超大檔案整個讀進記憶體
     data = file.file.read(max_bytes + 1)
@@ -82,23 +203,65 @@ def upload_document(file: UploadFile, conn: Conn, embed: Embed) -> DocumentOut:
             status.HTTP_413_CONTENT_TOO_LARGE, f"檔案超過 {max_bytes // 1024 // 1024} MB 上限"
         )
     try:
-        filename = clean_filename(file.filename)
-        document = ingest_document(conn=conn, filename=filename, data=data, embed=embed)
-    except (UnsupportedFormatError, InvalidDocumentError) as error:
+        document = ingest_document(
+            conn=conn,
+            filename=clean_filename(file.filename),
+            data=data,
+            embed=embed,
+            allowed_roles=document_audience(allowed_roles),
+        )
+    except (UnsupportedFormatError, InvalidDocumentError, InvalidAudienceError) as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
     return DocumentOut.of(document)
 
 
 @app.get("/documents")
-def list_documents(conn: Conn) -> list[DocumentOut]:
-    return [DocumentOut.of(document) for document in document_store.list_documents(conn)]
+def list_documents(conn: Conn, user: CurrentUser) -> list[DocumentOut]:
+    return [
+        DocumentOut.of(document)
+        for document in document_store.list_documents(conn=conn, role=user.role)
+    ]
 
 
 @app.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_document(document_id: int, conn: Conn) -> Response:
+def delete_document(document_id: int, conn: Conn, _: DocumentManager) -> Response:
     if not document_store.delete_document(conn=conn, document_id=document_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "找不到這份文件")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class WorkOrderIn(BaseModel):
+    # 內容的規則（格式、長度、優先度）由 new_work_order 驗證，跟助理的工具走同一套
+    machine_id: str
+    description: str
+    priority: str = "normal"
+
+
+class WorkOrderOut(BaseModel):
+    order_no: str
+    machine_id: str
+    description: str
+    priority: str
+    status: str
+    created_at: datetime
+    created_by: str
+
+    @classmethod
+    def of(cls, order: WorkOrder) -> "WorkOrderOut":
+        return cls(**vars(order))
+
+
+@app.post("/work-orders", status_code=status.HTTP_201_CREATED)
+def create_work_order(body: WorkOrderIn, conn: Conn, user: OrderCreator) -> WorkOrderOut:
+    """使用者確認助理準備的草稿後呼叫；真正寫入維修單的只有這裡（與 MCP server）。"""
+    try:
+        order = new_work_order(**body.model_dump())
+        created = open_work_order(conn=conn, order=order, created_by=user.username)
+    except InvalidWorkOrderError as error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+    except WorkOrderRejectedError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    return WorkOrderOut.of(created)
 
 
 class AskIn(BaseModel):
@@ -132,7 +295,11 @@ class CitationOut(BaseModel):
 
 @app.post("/ask", response_class=EventSourceResponse)
 def ask(
-    body: AskIn, conn: Conn, embed: Embed, generate: Annotated[Generator, Depends(get_generator)]
+    body: AskIn,
+    conn: Conn,
+    embed: Embed,
+    user: CurrentUser,
+    generate: Annotated[Generator, Depends(get_generator)],
 ) -> Iterator[ServerSentEvent]:
     """SSE：一連串 delta（回答文字），最後一個 citations（引用的切塊）；出錯時送 error。"""
     settings = get_settings()
@@ -141,6 +308,7 @@ def ask(
         question=body.question,
         embed=embed,
         generate=generate,
+        role=user.role,
         top_k=settings.retrieval_top_k,
         min_score=settings.min_relevance_score,
     )
@@ -150,17 +318,27 @@ def ask(
 
 @app.post("/agent", response_class=EventSourceResponse)
 def agent(
-    body: AskIn, conn: Conn, embed: Embed, chat: Annotated[AgentChat, Depends(get_agent_chat)]
+    body: AskIn,
+    conn: Conn,
+    embed: Embed,
+    user: CurrentUser,
+    chat: Annotated[AgentChat, Depends(get_agent_chat)],
 ) -> Iterator[ServerSentEvent]:
     """SSE：delta 與 tool（每呼叫完一個工具）交錯，最後一個 citations；出錯時送 error。"""
     settings = get_settings()
     execute = build_executor(
         conn=conn,
         embed=embed,
+        user=user,
+        submit_order=draft_order(conn=conn),
         top_k=settings.retrieval_top_k,
         min_score=settings.min_relevance_score,
     )
     yield from _as_sse(run_agent(question=body.question, chat=chat, execute=execute))
+
+
+def _proposal(order: NewWorkOrder | None) -> dict[str, str] | None:
+    return None if order is None else vars(order)
 
 
 def _as_sse(events: Iterator[AgentEvent]) -> Iterator[ServerSentEvent]:
@@ -169,7 +347,9 @@ def _as_sse(events: Iterator[AgentEvent]) -> Iterator[ServerSentEvent]:
             match event:
                 case AnswerDelta(text=text):
                     yield ServerSentEvent(event="delta", data={"text": text})
-                case AgentToolStep(call=call, summary=summary, is_error=is_error):
+                case AgentToolStep(
+                    call=call, summary=summary, is_error=is_error, proposal=proposal
+                ):
                     yield ServerSentEvent(
                         event="tool",
                         data={
@@ -177,6 +357,7 @@ def _as_sse(events: Iterator[AgentEvent]) -> Iterator[ServerSentEvent]:
                             "arguments": dict(call.arguments),
                             "summary": summary,
                             "is_error": is_error,
+                            "proposal": _proposal(proposal),
                         },
                     )
                 case AnswerCitations(citations=citations):

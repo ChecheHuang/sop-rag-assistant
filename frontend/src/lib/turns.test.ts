@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest'
+import type { ToolStep, Turn } from '../types'
+import { applyEvent, setConfirmation } from './turns'
+
+const turn: Turn = {
+  id: 1,
+  question: '問題',
+  answer: '',
+  steps: [],
+  citations: [],
+  status: 'streaming',
+}
+const step = (proposal: ToolStep['proposal']): ToolStep => ({
+  name: 'create_work_order',
+  arguments: {},
+  summary: '',
+  isError: false,
+  proposal,
+})
+const draft = {
+  machine_id: 'CNC-A02',
+  description: '主軸有異音',
+  priority: 'normal',
+}
+
+describe('applyEvent', () => {
+  it('文字接在回答後面，引用到了就結束', () => {
+    const answered = applyEvent(applyEvent(turn, { type: 'delta', text: '每 500 ' }), { type: 'delta', text: '小時' })
+    const done = applyEvent(answered, { type: 'citations', citations: [] })
+
+    expect([done.answer, done.status]).toEqual(['每 500 小時', 'done'])
+    expect(turn.answer).toBe('')
+  })
+
+  it('帶草稿的步驟從「等確認」開始，其他步驟沒有確認狀態', () => {
+    const withDraft = applyEvent(turn, { type: 'tool', step: step(draft) })
+    const withoutDraft = applyEvent(turn, { type: 'tool', step: step(null) })
+
+    expect(withDraft.steps[0].confirmation).toEqual({ state: 'pending' })
+    expect(withoutDraft.steps[0].confirmation).toBeUndefined()
+  })
+
+  it('錯誤事件把這一輪標成失敗', () => {
+    expect(applyEvent(turn, { type: 'error', message: '金鑰無效' })).toMatchObject({
+      status: 'error',
+      error: '金鑰無效',
+    })
+  })
+})
+
+describe('setConfirmation', () => {
+  it('只改指定的那一步', () => {
+    const two = { ...turn, steps: [step(draft), step(draft)] }
+
+    const updated = setConfirmation({
+      turn: two,
+      stepIndex: 1,
+      confirmation: { state: 'created', orderNo: 'WO-00004' },
+    })
+
+    expect(updated.steps.map((s) => s.confirmation?.state)).toEqual([undefined, 'created'])
+    expect(two.steps[1].confirmation).toBeUndefined()
+  })
+})

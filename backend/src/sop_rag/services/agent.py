@@ -5,9 +5,11 @@ from dataclasses import dataclass
 
 from sop_rag.adapters.llm import LlmError
 from sop_rag.config import Settings
-from sop_rag.domain.prompting import AGENT_SYSTEM_PROMPT, citations_for
+from sop_rag.domain.auth import User
+from sop_rag.domain.prompting import agent_system_prompt, citations_for
 from sop_rag.domain.retrieval import Hit
-from sop_rag.domain.tools import TOOL_SPECS, ModelTurn, ToolCall, ToolOutcome
+from sop_rag.domain.tools import ModelTurn, ToolCall, ToolOutcome, tools_for
+from sop_rag.domain.work_orders import NewWorkOrder
 from sop_rag.services.answering import AnswerCitations, AnswerDelta
 from sop_rag.services.generation import PROVIDERS
 from sop_rag.services.tools import ToolExecutor
@@ -30,12 +32,14 @@ class AgentToolStep:
     call: ToolCall
     summary: str
     is_error: bool
+    # 等使用者確認的維修單草稿；畫面依它顯示「確認開單」
+    proposal: NewWorkOrder | None = None
 
 
 AgentEvent = AnswerDelta | AgentToolStep | AnswerCitations
 
 
-def build_agent_chat(settings: Settings) -> AgentChat:
+def build_agent_chat(*, settings: Settings, user: User) -> AgentChat:
     # 多輪對話加工具呼叫時各家的訊息格式不同，
     # 每家 adapter 各有一組 start_chat／stream_turn／extend_chat
     adapter, connection_of = PROVIDERS[settings.llm_provider]
@@ -43,8 +47,8 @@ def build_agent_chat(settings: Settings) -> AgentChat:
         start=adapter.start_chat,
         stream_turn=lambda history: adapter.stream_turn(
             **connection_of(settings),
-            system=AGENT_SYSTEM_PROMPT,
-            tools=TOOL_SPECS,
+            system=agent_system_prompt(user),
+            tools=tools_for(user),
             history=history,
         ),
         extend=adapter.extend_chat,
@@ -77,7 +81,12 @@ def run_agent(
             outcomes.append(
                 ToolOutcome(call=call, content=result.content, is_error=result.is_error)
             )
-            yield AgentToolStep(call=call, summary=result.summary, is_error=result.is_error)
+            yield AgentToolStep(
+                call=call,
+                summary=result.summary,
+                is_error=result.is_error,
+                proposal=result.proposal,
+            )
         if answer and not answer[-1].endswith("\n"):
             # 模型在呼叫工具前講的話（「我先查一下」）跟後面的回答分段，不要黏在一起
             answer.append("\n\n")

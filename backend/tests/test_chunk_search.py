@@ -38,7 +38,7 @@ def conn():
 
 def search(conn, *, question, terms):
     hits = chunk_search.keyword_search(
-        conn=conn, question=question, terms=terms, embedding=VECTOR, limit=10
+        conn=conn, question=question, terms=terms, embedding=VECTOR, role="staff", limit=10
     )
     return [(h.content, h.matched_terms) for h in hits if h.filename.startswith("pytest-")]
 
@@ -77,7 +77,7 @@ def test_ties_are_broken_by_vector_distance_not_row_order(conn):
         )
 
     hits = chunk_search.keyword_search(
-        conn=conn, question="ZZ-99", terms=["ZZ-99"], embedding=VECTOR, limit=10
+        conn=conn, question="ZZ-99", terms=["ZZ-99"], embedding=VECTOR, role="staff", limit=10
     )
 
     assert [round(h.score) for h in hits] == [1, 0]

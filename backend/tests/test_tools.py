@@ -7,7 +7,7 @@ from sop_rag.adapters.embedding import EMBEDDING_DIMENSIONS
 from sop_rag.config import get_settings
 from sop_rag.domain.tools import ToolCall
 from sop_rag.services.ingestion import ingest_document
-from sop_rag.services.tools import build_executor
+from sop_rag.services.tools import build_executor, commit_order, draft_order
 
 pytestmark = pytest.mark.db
 
@@ -31,9 +31,16 @@ def conn():
         connection.execute("DELETE FROM documents WHERE filename LIKE %s", (PREFIX + "%",))
 
 
+def executor(conn, *, user, submit_order):
+    return build_executor(
+        conn=conn, embed=fake_embed, user=user, submit_order=submit_order, top_k=6, min_score=0.5
+    )
+
+
 @pytest.fixture
-def execute(conn):
-    return build_executor(conn=conn, embed=fake_embed, top_k=6, min_score=0.5)
+def execute(conn, engineer):
+    """設備工程師、直接開單（MCP server 的用法）。"""
+    return executor(conn, user=engineer, submit_order=commit_order(conn=conn, user=engineer))
 
 
 def call(name, **arguments):
@@ -98,11 +105,68 @@ def test_create_then_find(conn, execute):
 
     assert not created.is_error and created.summary.startswith("已建立 WO-")
     (order,) = work_orders.find_unresolved(conn=conn, machine_id=FREE_MACHINE)
-    assert (order.description, order.priority, order.status) == (
+    assert (order.description, order.priority, order.status, order.created_by) == (
         PREFIX + "主軸有異音",
         "normal",
         "open",
+        "engineer",
     )
+
+
+def test_draft_checks_the_rules_but_writes_nothing(conn, engineer):
+    execute = executor(conn, user=engineer, submit_order=draft_order(conn=conn))
+    before = order_count(conn)
+
+    drafted = execute(
+        call=call("create_work_order", machine_id=FREE_MACHINE, description=PREFIX + "主軸有異音"),
+        hits=[],
+    )
+    refused = execute(
+        call=call("create_work_order", machine_id=BUSY_MACHINE, description=PREFIX + "潤滑油不足"),
+        hits=[],
+    )
+
+    assert not drafted.is_error and "還沒有成立" in drafted.content
+    assert vars(drafted.proposal) == {
+        "machine_id": FREE_MACHINE,
+        "description": PREFIX + "主軸有異音",
+        "priority": "normal",
+    }
+    assert refused.is_error and refused.proposal is None
+    assert order_count(conn) == before
+
+
+def test_create_is_refused_without_permission_even_if_the_model_calls_it(conn, staff):
+    execute = executor(conn, user=staff, submit_order=commit_order(conn=conn, user=staff))
+    before = order_count(conn)
+
+    result = execute(
+        call=call("create_work_order", machine_id=FREE_MACHINE, description=PREFIX + "主軸有異音"),
+        hits=[],
+    )
+
+    assert result.is_error
+    assert result.content == "一般同仁沒有開維修單的權限，要由設備工程師、文件管理員處理"
+    assert order_count(conn) == before
+
+
+def test_search_only_finds_documents_the_role_may_see(conn, staff, engineer):
+    ingest_document(
+        conn=conn,
+        filename=PREFIX + "核決權限.md",
+        data="# 核決\n\n維修費用超過五萬元由廠長核准".encode(),
+        embed=fake_embed,
+        allowed_roles=("engineer", "admin"),
+    )
+    search = call("search_documents", query="維修費用誰核准")
+
+    as_staff = executor(conn, user=staff, submit_order=draft_order(conn=conn))(call=search, hits=[])
+    as_engineer = executor(conn, user=engineer, submit_order=draft_order(conn=conn))(
+        call=search, hits=[]
+    )
+
+    assert PREFIX + "核決權限.md" not in {hit.filename for hit in as_staff.hits}
+    assert PREFIX + "核決權限.md" in {hit.filename for hit in as_engineer.hits}
 
 
 def test_create_is_refused_when_machine_has_unresolved_order(conn, execute):
@@ -127,7 +191,7 @@ def test_create_for_unknown_machine_fails_and_connection_stays_usable(conn, exec
         result.is_error and "機台主檔沒有 CNC-Z99" in result.content and "CNC-A01" in result.content
     )
     # 外鍵失敗後同一條連線還能繼續查（沒有卡在失敗的交易裡）
-    assert document_store.list_documents(conn) is not None
+    assert document_store.has_documents(conn) is not None
 
 
 @pytest.mark.parametrize(

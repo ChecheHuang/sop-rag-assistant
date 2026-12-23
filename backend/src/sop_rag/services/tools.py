@@ -1,4 +1,4 @@
-"""助理工具的實作：驗證模型給的引數 → 查或寫資料 → 把結果寫成給模型看的文字。"""
+"""助理工具的實作：檢查權限、驗證模型給的引數 → 查或寫資料 → 把結果寫成給模型看的文字。"""
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -6,23 +6,38 @@ from dataclasses import dataclass
 import psycopg
 
 from sop_rag.adapters import work_orders
+from sop_rag.domain.auth import (
+    PERMISSION_LABELS,
+    ROLE_LABELS,
+    User,
+    can,
+    roles_with,
+)
 from sop_rag.domain.prompting import number_hits, render_documents
 from sop_rag.domain.retrieval import Hit
 from sop_rag.domain.tools import (
     CREATE_WORK_ORDER,
     FIND_WORK_ORDERS,
     MAX_QUERY_LENGTH,
+    REQUIRED_PERMISSION,
     SEARCH_DOCUMENTS,
     ToolCall,
 )
 from sop_rag.domain.work_orders import (
     InvalidWorkOrderError,
+    NewWorkOrder,
+    describe_new_work_order,
     describe_work_order,
     new_work_order,
     work_order_filter,
 )
 from sop_rag.services.ingestion import Embedder
 from sop_rag.services.retrieval import find_relevant_hits
+from sop_rag.services.work_orders import (
+    WorkOrderRejectedError,
+    ensure_can_open,
+    open_work_order,
+)
 
 
 @dataclass(frozen=True)
@@ -34,20 +49,73 @@ class ToolResult:
     # 到目前為止搜尋到的全部切塊；只有搜尋工具會讓它變多
     hits: Sequence[Hit]
     is_error: bool = False
+    # 等使用者確認的維修單草稿；只有「準備草稿」會填
+    proposal: NewWorkOrder | None = None
 
 
 ToolExecutor = Callable[..., ToolResult]
+# 拿到通過驗證的維修單之後要做什麼：準備草稿，或直接開單
+OrderSubmitter = Callable[..., ToolResult]
+
+
+def draft_order(*, conn: psycopg.Connection) -> OrderSubmitter:
+    """助理模式用：檢查能不能開，但不寫入；草稿交給畫面，使用者按確認才成立。
+
+    寫入是不可逆的動作，模型可能誤會使用者的意思，所以最後一步留給人。
+    """
+
+    def submit(*, order: NewWorkOrder, hits: Sequence[Hit]) -> ToolResult:
+        ensure_can_open(conn=conn, order=order)
+        return ToolResult(
+            content=(
+                "已準備好維修單草稿，但還沒有成立，使用者在畫面上按下「確認開單」才會建立："
+                + describe_new_work_order(order)
+            ),
+            summary="草稿已準備好，等待確認",
+            hits=hits,
+            proposal=order,
+        )
+
+    return submit
+
+
+def commit_order(*, conn: psycopg.Connection, user: User) -> OrderSubmitter:
+    """MCP server 用：直接開單。
+
+    對方的 agent 有自己的確認機制（例如 Claude Code 執行工具前會先問使用者）。
+    """
+
+    def submit(*, order: NewWorkOrder, hits: Sequence[Hit]) -> ToolResult:
+        created = open_work_order(conn=conn, order=order, created_by=user.username)
+        return ToolResult(
+            content="已建立維修單：" + describe_work_order(created),
+            summary=f"已建立 {created.order_no}",
+            hits=hits,
+        )
+
+    return submit
 
 
 def build_executor(
-    *, conn: psycopg.Connection, embed: Embedder, top_k: int, min_score: float
+    *,
+    conn: psycopg.Connection,
+    embed: Embedder,
+    user: User,
+    submit_order: OrderSubmitter,
+    top_k: int,
+    min_score: float,
 ) -> ToolExecutor:
     def search(arguments: Mapping[str, object], hits: Sequence[Hit]) -> ToolResult:
         query = arguments.get("query")
         if not isinstance(query, str) or not 0 < len(query.strip()) <= MAX_QUERY_LENGTH:
             return _error(f"query 須為 1～{MAX_QUERY_LENGTH} 字的文字", hits=hits)
         found = find_relevant_hits(
-            conn=conn, question=query.strip(), embed=embed, top_k=top_k, min_score=min_score
+            conn=conn,
+            question=query.strip(),
+            embed=embed,
+            role=user.role,
+            top_k=top_k,
+            min_score=min_score,
         )
         all_hits, numbered = number_hits(known=hits, found=found)
         if not numbered:
@@ -73,27 +141,7 @@ def build_executor(
         )
 
     def create_order(arguments: Mapping[str, object], hits: Sequence[Hit]) -> ToolResult:
-        order = new_work_order(**arguments)
-        # 「同一台機台不重複開單」是業務規則，寫在程式裡而不是只交代在 prompt：模型忘了先查也擋得住
-        unresolved = work_orders.find_unresolved(conn=conn, machine_id=order.machine_id)
-        if unresolved:
-            return _error(
-                f"{order.machine_id} 已有未結案的維修單，沒有重複開單：\n"
-                + "\n".join(describe_work_order(o) for o in unresolved),
-                hits=hits,
-            )
-        try:
-            created = work_orders.create(conn=conn, order=order)
-        except work_orders.UnknownMachineError:
-            known = "、".join(work_orders.machine_ids(conn))
-            return _error(
-                f"機台主檔沒有 {order.machine_id}，沒有開單。現有機台：{known}", hits=hits
-            )
-        return ToolResult(
-            content="已建立維修單：" + describe_work_order(created),
-            summary=f"已建立 {created.order_no}",
-            hits=hits,
-        )
+        return submit_order(order=new_work_order(**arguments), hits=hits)
 
     handlers = {
         SEARCH_DOCUMENTS: search,
@@ -105,11 +153,23 @@ def build_executor(
         handler = handlers.get(call.name)
         if handler is None:
             return _error(f"沒有 {call.name} 這個工具", hits=hits)
+        # 沒權限的工具本來就不會提供給模型；這裡再檢查一次，是防模型自己編出工具名稱，
+        # 也讓 MCP 這種不經過我們的模型的路徑一樣受限
+        permission = REQUIRED_PERMISSION.get(call.name)
+        if permission and not can(user, permission):
+            allowed = "、".join(ROLE_LABELS[role] for role in roles_with(permission))
+            return _error(
+                f"{ROLE_LABELS[user.role]}沒有{PERMISSION_LABELS[permission]}的權限，"
+                f"要由{allowed}處理",
+                hits=hits,
+            )
         try:
             return handler(call.arguments, hits)
         # TypeError：模型多給或少給了引數。兩種都回報給模型，讓它修正後重試
         except (InvalidWorkOrderError, TypeError) as error:
             return _error(f"引數不正確：{error}", hits=hits)
+        except WorkOrderRejectedError as error:
+            return _error(str(error), hits=hits)
 
     return execute
 
