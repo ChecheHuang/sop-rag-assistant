@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from sop_rag.domain.work_orders import PRIORITY_LABELS, STATUS_LABELS
+from sop_rag.domain.work_orders import PRIORITY_LABELS, STATUS_FILTER_LABELS
 
 SEARCH_DOCUMENTS = "search_documents"
 FIND_WORK_ORDERS = "find_work_orders"
@@ -78,8 +78,9 @@ TOOL_SPECS = (
                 "machine_id": {"type": "string", "description": "機台編號，例如 CNC-A01"},
                 "status": {
                     "type": "string",
-                    "enum": list(STATUS_LABELS),
-                    "description": _labels(STATUS_LABELS),
+                    "enum": list(STATUS_FILTER_LABELS),
+                    "description": _labels(STATUS_FILTER_LABELS)
+                    + "；問「還沒處理完」「未結案」時用 unresolved",
                 },
             },
             "additionalProperties": False,

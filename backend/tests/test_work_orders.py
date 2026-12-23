@@ -40,7 +40,12 @@ def test_new_work_order_rejects_invalid_arguments(arguments, message):
 def test_filter_allows_no_conditions():
     criteria = work_order_filter()
 
-    assert (criteria.order_no, criteria.machine_id, criteria.status) == (None, None, None)
+    assert (criteria.order_no, criteria.machine_id, criteria.statuses) == (None, None, None)
+
+
+def test_filter_expands_unresolved_to_open_and_in_progress():
+    assert work_order_filter(status="unresolved").statuses == ("open", "in_progress")
+    assert work_order_filter(status="done").statuses == ("done",)
 
 
 @pytest.mark.parametrize(

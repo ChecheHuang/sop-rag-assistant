@@ -3,7 +3,12 @@
 import psycopg
 from psycopg import errors
 
-from sop_rag.domain.work_orders import NewWorkOrder, WorkOrder, WorkOrderFilter
+from sop_rag.domain.work_orders import (
+    UNRESOLVED_STATUSES,
+    NewWorkOrder,
+    WorkOrder,
+    WorkOrderFilter,
+)
 
 COLUMNS = "order_no, machine_id, description, priority, status, created_at"
 MAX_RESULTS = 20
@@ -18,9 +23,13 @@ def find(*, conn: psycopg.Connection, criteria: WorkOrderFilter) -> list[WorkOrd
         f"SELECT {COLUMNS} FROM work_orders"
         " WHERE (%(order_no)s::text IS NULL OR order_no = %(order_no)s)"
         "   AND (%(machine_id)s::text IS NULL OR machine_id = %(machine_id)s)"
-        "   AND (%(status)s::text IS NULL OR status = %(status)s)"
+        "   AND (%(statuses)s::text[] IS NULL OR status = ANY(%(statuses)s))"
         " ORDER BY id DESC LIMIT %(limit)s",
-        {**vars(criteria), "limit": MAX_RESULTS},
+        {
+            **vars(criteria),
+            "statuses": None if criteria.statuses is None else list(criteria.statuses),
+            "limit": MAX_RESULTS,
+        },
     ).fetchall()
     return [WorkOrder(*row) for row in rows]
 
@@ -28,8 +37,8 @@ def find(*, conn: psycopg.Connection, criteria: WorkOrderFilter) -> list[WorkOrd
 def find_unresolved(*, conn: psycopg.Connection, machine_id: str) -> list[WorkOrder]:
     rows = conn.execute(
         f"SELECT {COLUMNS} FROM work_orders"
-        " WHERE machine_id = %s AND status <> 'done' ORDER BY id DESC",
-        (machine_id,),
+        " WHERE machine_id = %s AND status = ANY(%s) ORDER BY id DESC",
+        (machine_id, list(UNRESOLVED_STATUSES)),
     ).fetchall()
     return [WorkOrder(*row) for row in rows]
 

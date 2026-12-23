@@ -77,6 +77,13 @@ def test_find_by_machine_and_status(execute):
     assert "機台 PRS-C12｜處理中｜緊急" in result.content
 
 
+def test_find_unresolved_returns_open_and_in_progress_only(execute):
+    result = execute(call=call("find_work_orders", status="unresolved"), hits=[])
+
+    assert "WO-00001" in result.content and "WO-00003" in result.content
+    assert "已完成" not in result.content
+
+
 def test_find_without_match(execute):
     result = execute(call=call("find_work_orders", order_no="WO-99999"), hits=[])
 

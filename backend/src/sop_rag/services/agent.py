@@ -3,7 +3,6 @@
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
-from sop_rag.adapters import claude, gemini
 from sop_rag.adapters.llm import LlmError
 from sop_rag.config import Settings
 from sop_rag.domain.prompting import AGENT_SYSTEM_PROMPT, citations_for
@@ -35,18 +34,15 @@ class AgentToolStep:
 
 AgentEvent = AnswerDelta | AgentToolStep | AnswerCitations
 
-# 多輪對話加工具呼叫時各家的訊息格式不同，每家 adapter 各有一組 start_chat／stream_turn／extend_chat
-CHAT_ADAPTERS = {"claude": claude, "gemini": gemini}
-
 
 def build_agent_chat(settings: Settings) -> AgentChat:
-    adapter = CHAT_ADAPTERS[settings.llm_provider]
-    _, api_key_of, model_of = PROVIDERS[settings.llm_provider]
+    # 多輪對話加工具呼叫時各家的訊息格式不同，
+    # 每家 adapter 各有一組 start_chat／stream_turn／extend_chat
+    adapter, connection_of = PROVIDERS[settings.llm_provider]
     return AgentChat(
         start=adapter.start_chat,
         stream_turn=lambda history: adapter.stream_turn(
-            api_key=api_key_of(settings) or None,
-            model=model_of(settings),
+            **connection_of(settings),
             system=AGENT_SYSTEM_PROMPT,
             tools=TOOL_SPECS,
             history=history,

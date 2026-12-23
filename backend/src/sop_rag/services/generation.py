@@ -2,29 +2,28 @@
 
 from collections.abc import Callable, Iterator
 
-from sop_rag.adapters import claude, gemini
+from sop_rag.adapters import claude, gemini, ollama
 from sop_rag.config import Settings
 from sop_rag.domain.prompting import SYSTEM_PROMPT
 
 Generator = Callable[[str], Iterator[str]]
 
-# 供應商 → (串流函式, 取金鑰, 取模型)；新增供應商只要在這裡加一列
+# 供應商 → (adapter, 從設定取出這家的連線參數)；新增供應商只要在這裡加一列。
+# 雲端的兩家靠金鑰，地端的 Ollama 靠位址，所以連線參數各家不同，原樣傳給 adapter
 PROVIDERS = {
-    "claude": (claude.stream_answer, lambda s: s.anthropic_api_key, lambda s: s.llm_model),
-    "gemini": (gemini.stream_answer, lambda s: s.gemini_api_key, lambda s: s.gemini_model),
+    "claude": (claude, lambda s: {"api_key": s.anthropic_api_key or None, "model": s.llm_model}),
+    "gemini": (gemini, lambda s: {"api_key": s.gemini_api_key or None, "model": s.gemini_model}),
+    "ollama": (ollama, lambda s: {"base_url": s.ollama_base_url, "model": s.ollama_model}),
 }
 
 
 def build_generator(settings: Settings) -> Generator:
-    stream_answer, api_key_of, model_of = PROVIDERS[settings.llm_provider]
-    return lambda user_message: stream_answer(
-        api_key=api_key_of(settings) or None,
-        model=model_of(settings),
-        system=SYSTEM_PROMPT,
-        user_message=user_message,
+    adapter, connection_of = PROVIDERS[settings.llm_provider]
+    return lambda user_message: adapter.stream_answer(
+        **connection_of(settings), system=SYSTEM_PROMPT, user_message=user_message
     )
 
 
 def model_name(settings: Settings) -> str:
-    _, _, model_of = PROVIDERS[settings.llm_provider]
-    return model_of(settings)
+    _, connection_of = PROVIDERS[settings.llm_provider]
+    return connection_of(settings)["model"]

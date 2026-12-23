@@ -25,6 +25,8 @@ services:
     environment:
       DATABASE_URL: postgresql://sop_rag:sop_rag@db:5432/sop_rag
       SEED_DIRS: /seed/samples,/seed/library
+      # 容器之間用服務名稱互連；只有 LLM_PROVIDER=ollama 時會用到
+      OLLAMA_BASE_URL: http://ollama:11434
     volumes:
       - hf-cache:/root/.cache/huggingface
       - ./samples:/seed/samples:ro
@@ -40,6 +42,24 @@ services:
       # 第一次啟動要下載約 2GB 的 bge-m3，給足時間
       start_period: 30m
 
+  # 地端 LLM（選用）：`docker compose --profile local-llm up -d` 才會啟動，並在 backend/.env 設 LLM_PROVIDER=ollama。
+  # 啟動後要先下載模型一次：docker compose exec ollama ollama pull qwen2.5:7b（約 4.7GB，存在 volume）
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [local-llm]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    # 有 NVIDIA 顯示卡就用；沒有的機器把這段 deploy 拿掉，改用 CPU 跑（會慢很多）
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
   frontend:
     build: ./frontend
     ports:
@@ -51,3 +71,4 @@ services:
 volumes:
   db-data:
   hf-cache:
+  ollama-data:

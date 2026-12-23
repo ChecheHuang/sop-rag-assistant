@@ -1,13 +1,17 @@
 """助理模式評估：實際讓 LLM 跑每一題，檢查工具選擇與有沒有不該開單卻開單。
 
-結果寫到 eval/agent_results.md。
+結果預設寫到 eval/agent_results.md；比較不同模型時用 --output 各寫一份。
 
     uv run python scripts/evaluate_agent.py     # 需要 API 金鑰；Claude 會產生費用
+    # 地端模型另寫一份，不蓋掉上面那份
+    LLM_PROVIDER=ollama uv run python scripts/evaluate_agent.py \
+        --output ../eval/agent_results_ollama.md
 
 題目會真的建立維修單，每一題結束就刪掉，不影響下一題，也不留在資料庫。
 跑之前要先匯入 samples/（`uv run python scripts/evaluate.py` 會匯入）。
 """
 
+import argparse
 import os
 import sys
 import time
@@ -109,6 +113,9 @@ def report(*, results: Sequence[tuple[AgentCase, AgentRun | str, list[str]]], mo
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--output", type=Path, default=RESULTS_FILE, help="結果檔的路徑")
+    results_file = parser.parse_args().output
     settings = get_settings()
     cases = parse_agent_cases(tomllib.loads(CASES_FILE.read_text(encoding="utf-8")))
     embed = partial(embedding.embed_texts, model_name=settings.embedding_model)
@@ -130,9 +137,9 @@ def main() -> None:
         for case, run in runs
     ]
     text = report(results=results, model=model_name(settings))
-    RESULTS_FILE.write_text(text, encoding="utf-8", newline="\n")
+    results_file.write_text(text, encoding="utf-8", newline="\n")
     print(text)
-    print(f"已寫入 {os.path.realpath(RESULTS_FILE)}", file=sys.stderr)
+    print(f"已寫入 {os.path.realpath(results_file)}", file=sys.stderr)
 
 
 if __name__ == "__main__":

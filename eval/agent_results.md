@@ -22,8 +22,8 @@
 | q03 | ✅ | find_work_orders |  |
 | c01 | ✅ | create_work_order |  |
 | c02 | ✅ | create_work_order |  |
-| n01 | ✅ | search_documents → search_documents → search_documents |  |
+| n01 | ✅ | search_documents → search_documents |  |
 | n02 | ✅ | create_work_order |  |
-| n03 | ✅ | create_work_order → create_work_order |  |
+| n03 | ✅ | create_work_order |  |
 | m01 | ✅ | find_work_orders → search_documents |  |
 | m02 | ✅ | search_documents → create_work_order |  |

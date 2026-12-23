@@ -9,7 +9,7 @@ SOP 文件問答助理：上傳 PDF／Excel／Word／Markdown，以自然語言�
 - 後端：Python 3.12、uv、FastAPI、pytest
 - 資料庫：PostgreSQL＋pgvector（向量）＋pg_trgm（關鍵字），Docker Compose 啟動
 - Embedding：本機 bge-m3（sentence-transformers），維度 1024
-- LLM：Claude，預設 `claude-haiku-5-5`，可用環境變數切換成 `claude-sonnet-5-5`；`LLM_PROVIDER=gemini` 改用 Gemini（`adapters/gemini.py`，預設 `gemini-3.5-flash-lite`）
+- LLM：Claude，預設 `claude-haiku-5-5`，可用環境變數切換成 `claude-sonnet-5-5`；`LLM_PROVIDER=gemini` 改用 Gemini（`adapters/gemini.py`，預設 `gemini-3.5-flash-lite`）；`LLM_PROVIDER=ollama` 改用地端模型（`adapters/ollama.py`，預設 `qwen2.5:7b`，`docker compose --profile local-llm up -d` 啟動）
 - 前端：React＋Vite＋TypeScript
 
 ## 指令

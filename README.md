@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/ChecheHuang/sop-rag-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/ChecheHuang/sop-rag-assistant/actions/workflows/ci.yml)
 
-上傳公司內部的 SOP 文件（PDF、Word、Excel、Markdown），用自然語言提問，系統從文件中找出相關段落交給 LLM（預設 Claude，可切換 Gemini）回答。**每句回答都附上引用來源**（檔名＋頁碼／章節／工作表與列），點一下就能看到原文；文件裡沒有的，直接回答「文件中沒有相關資訊」。
+上傳公司內部的 SOP 文件（PDF、Word、Excel、Markdown），用自然語言提問，系統從文件中找出相關段落交給 LLM（預設 Claude，可切換 Gemini，或地端的 Ollama）回答。**每句回答都附上引用來源**（檔名＋頁碼／章節／工作表與列），點一下就能看到原文；文件裡沒有的，直接回答「文件中沒有相關資訊」。
 
 ![操作：上傳 Excel → 問料號 PN-2002-B → 串流回答附引用編號 → 點編號在右側看原文與列號](docs/demo.gif)
 
@@ -11,8 +11,8 @@
 - **四種格式，保留來源位置**：PDF 記頁碼、Word／Markdown 記完整章節路徑（「4 處理流程 > 4.2 隔離」）、Excel 記工作表與列號，每列寫成「欄名：值」再切塊。
 - **混合搜尋**：向量搜尋負責語意，關鍵字精確比對負責料號、表單代碼這類專有名詞，用 RRF 合併排名。有評估數字佐證（見下方）。
 - **降低幻覺的三道關卡**：相似度門檻擋掉明顯無關的問題（不呼叫 LLM）→ prompt 規定只能根據片段回答、每句標引用 → 解析回答中的引用編號，丟掉超出範圍的編號。
-- **文件不外流**：embedding 用本機的 bge-m3，只有「問題＋檢索到的幾個片段」會送到 LLM API。
-- **LLM 可切換**：預設 Claude，設 `LLM_PROVIDER=gemini` 改用 Gemini（有免費額度，方便試用）；核心邏輯不依賴特定供應商，新增一家只要多一個 adapter。
+- **文件不外流**：embedding 用本機的 bge-m3，用雲端 LLM 時只有「問題＋檢索到的幾個片段」會送出去；改用地端模型（Ollama）就連這些也不離開自己的網路。
+- **LLM 可切換**：預設 Claude；`LLM_PROVIDER=gemini` 改用 Gemini（有免費額度，方便試用）；`LLM_PROVIDER=ollama` 改用地端模型。核心邏輯不依賴特定供應商，新增一家只要多一個 adapter。
 - **串流回答**：SSE 一段一段送到前端，回答完再送引用清單。
 - **助理模式（工具呼叫）**：除了查文件，模型還能查設備維修單、幫你開單，自己決定要用哪些工具、可以連續用好幾個；每一步都顯示在畫面上。
 - **MCP server**：同一組工具也以 MCP 開放，Claude Code、Claude Desktop 這類外部 agent 可以直接接上來用。
@@ -27,6 +27,16 @@ docker compose up -d --build
 打開 <http://localhost:3000>。第一次啟動會自動匯入預設資料（`samples/` 的虛構工廠 SOP 與 `library/` 的讀書筆記），不用上傳就能提問，例如「不良品要在多久內移到隔離區？」「PN-2002-B 的檢驗標準是什麼？」。
 
 > 第一次啟動會下載 bge-m3 模型（約 2GB）到 Docker volume，需要幾分鐘；`docker compose logs -f backend` 可以看進度。之後啟動會直接使用快取。
+
+### 改用地端模型（不需要金鑰）
+
+```bash
+# backend/.env 設 LLM_PROVIDER=ollama
+docker compose --profile local-llm up -d --build
+docker compose exec ollama ollama pull qwen2.5:7b    # 只要做一次，約 4.7GB
+```
+
+`docker-compose.yml` 預設讓 Ollama 使用 NVIDIA 顯示卡；沒有顯示卡的機器把 `ollama` 服務的 `deploy` 那段拿掉，改用 CPU 跑（慢很多）。換模型設 `OLLAMA_MODEL`，要選支援工具呼叫的模型，助理模式才能用。
 
 ## 架構
 
@@ -143,7 +153,19 @@ uv run python scripts/evaluate_agent.py    # 需要 API 金鑰；結果寫到 ev
 
 評估會真的建立維修單，每一題結束就刪掉。
 
-用 `gemini-3.5-flash-lite` 跑的結果是 13 題全過（[`eval/agent_results.md`](eval/agent_results.md)）。其中兩題值得注意：「已有未結案的單還要求開單」和「機台不存在」，模型都直接呼叫了 `create_work_order`，是被程式的防護擋下來、模型再照實轉告使用者才通過的。也就是說這兩種情況靠的是程式而不是模型的自制，這正是防護不能只寫在 prompt 的原因。13 題樣本很小，Claude 版沒有跑過。
+| 模型 | 通過 | 結果檔 |
+|---|---:|---|
+| `gemini-3.5-flash-lite`（雲端） | 13/13 | [`eval/agent_results.md`](eval/agent_results.md) |
+| `qwen2.5:7b`（地端，Ollama） | 9/13 | [`eval/agent_results_ollama.md`](eval/agent_results_ollama.md) |
+
+Gemini 13 題全過。其中兩題值得注意：「已有未結案的單還要求開單」和「機台不存在」，模型都直接呼叫了 `create_work_order`，是被程式的防護擋下來、模型再照實轉告使用者才通過的。也就是說這兩種情況靠的是程式而不是模型的自制，這正是防護不能只寫在 prompt 的原因。13 題樣本很小，Claude 版沒有跑過。
+
+地端的 7B 模型明顯比較不穩：跑了三次都是 9 題，常見的失敗是該查文件時直接回答、兩段式的問題只答一半，或開單被擋下後沒有把原因講清楚。 同一份題庫跑幾次，沒過的題目不完全一樣。所以地端模型在這個專案的定位是「資料完全不能外流時的選項」，問答模式夠用，助理模式要換更大的模型，或接受較低的正確率並保留人工確認。
+
+用地端模型跑評估也揪出兩個跟模型無關的設計問題，都已經修掉：
+
+- 查維修單的 `status` 原本只有三個實際狀態可選，問「還沒處理完的」時模型得自己挑一個，小模型挑了「處理中」就漏掉「待處理」的單。現在多一個 `unresolved`（未結案），由程式展開成兩個狀態。
+- 異常描述原本要求至少 5 個字，「主軸過熱」四個字被擋下來。下限改成 4。
 
 ## 設計取捨
 
@@ -157,6 +179,8 @@ uv run python scripts/evaluate_agent.py    # 需要 API 金鑰；結果寫到 ev
 | RRF 合併，而不是分數加權 | 向量分數與關鍵字分數的尺度不同，加權要一直調；RRF 只看名次，不用調參數。 |
 | 預設 `claude-haiku-5-5`，可切 `claude-sonnet-5-5` | 依片段回答不需要深度推理，Haiku 便宜又快；`effort: low` 進一步縮短等待。要更好的品質時設 `LLM_MODEL=claude-sonnet-5-5`。 |
 | Gemini 預設 `gemini-3.5-flash-lite`、思考等級 low | 實測同一題：flash-lite 第一個字 1 秒；`gemini-3.8-flash` 預設思考等級要 48 秒、調成 low 仍要 16 秒。依片段回答用輕量模型就夠。 |
+| Ollama 用標準函式庫直接呼叫 `/api/chat`，不多裝 SDK | 它的串流是一行一個 JSON，`urllib` 就能處理；少一個相依套件。 |
+| 助理模式用地端模型時，文字整輪收完才送出 | 小模型偶爾把工具呼叫寫成一般文字（少了開頭標籤），Ollama 解析不出來。整輪收完才能認出那其實是工具呼叫並照常執行，不會把一串 JSON 當成回答顯示。代價是文字一輪一輪出現，不是逐字。 |
 | 沒有用 prompt caching | 每題檢索到的片段都不同，可快取的只有很短的系統提示，達不到快取的最小長度。 |
 | PyTorch 固定用 CPU 版 | Linux 預設的 torch 會附帶數 GB 的 CUDA；CPU 版讓任何機器與 Docker 映像都裝得起來，範例規模的向量化也夠快。 |
 | SSE 用 `fetch` 自己解析 | 瀏覽器的 `EventSource` 只能用 GET，問題要用 POST 送。 |
@@ -172,7 +196,7 @@ uv run pytest                           # -m "not db" 跳過要資料庫的、-m
 uv run python -m sop_rag.seed           # 資料庫沒有文件時匯入預設資料（SEED_DIRS）
 uv run uvicorn sop_rag.api.main:app --reload --port 8080
 uv run python scripts/evaluate.py       # 評估檢索品質
-uv run python scripts/evaluate_agent.py # 評估助理模式的工具選擇（需要 API 金鑰）
+uv run python scripts/evaluate_agent.py # 評估助理模式的工具選擇（雲端模型需要 API 金鑰；--output 可另存一份）
 uv run python -m sop_rag.mcp_server     # MCP server（stdio）
 
 cd frontend
@@ -193,7 +217,7 @@ API 文件：後端啟動後打開 <http://localhost:8080/docs>。
 | `POST /ask` | `{"question": "..."}`，回傳 SSE：`delta`（回答文字）→ `citations`（引用）；失敗時 `error` |
 | `POST /agent` | 助理模式，請求格式相同；SSE 多一種 `tool` 事件（每呼叫完一個工具送一次：工具名稱、引數、結果摘要、是否失敗） |
 
-設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
+設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`／`ollama`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
 
 ## 專案結構
 
@@ -203,7 +227,7 @@ backend/
     domain/       純函式：chunking、retrieval（RRF、門檻）、prompting、evaluation、
                   tools（工具規格）、work_orders（維修單驗證）、agent_evaluation
     parsers/      PDF／Word／Excel／Markdown → 段落＋來源位置
-    adapters/     資料庫、維修單、bge-m3、Claude／Gemini API
+    adapters/     資料庫、維修單、bge-m3、Claude／Gemini API、Ollama（地端）
     services/     匯入、檢索策略、選擇 LLM、回答、agent（助理迴圈）、tools（工具實作）
     api/          FastAPI 路由
     mcp_server.py 以 MCP 開放同一組工具

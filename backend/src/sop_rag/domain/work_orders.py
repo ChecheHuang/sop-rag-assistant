@@ -11,10 +11,15 @@ from datetime import datetime
 PRIORITY_LABELS = {"normal": "一般", "urgent": "緊急"}
 STATUS_LABELS = {"open": "待處理", "in_progress": "處理中", "done": "已完成"}
 UNRESOLVED_STATUSES = ("open", "in_progress")
+# 查詢時多一個「未結案」：使用者問「還沒處理完的」是指待處理加處理中，
+# 只有三個實際狀態可選時，模型得自己挑一個，挑錯就查不到（地端小模型實際發生過）
+UNRESOLVED = "unresolved"
+STATUS_FILTER_LABELS = {**STATUS_LABELS, UNRESOLVED: "未結案，即待處理與處理中"}
 
 MACHINE_ID_PATTERN = re.compile(r"[A-Z]{2,5}-[A-Z0-9]{2,5}")
 ORDER_NO_PATTERN = re.compile(r"WO-\d{5}")
-MIN_DESCRIPTION_LENGTH = 5
+# 中文四個字就能講清楚狀況（「主軸過熱」）；再短的（「壞了」）維修人員看不出要修什麼
+MIN_DESCRIPTION_LENGTH = 4
 MAX_DESCRIPTION_LENGTH = 500
 
 
@@ -43,7 +48,8 @@ class NewWorkOrder:
 class WorkOrderFilter:
     order_no: str | None = None
     machine_id: str | None = None
-    status: str | None = None
+    # 要找的狀態；None 代表不限
+    statuses: tuple[str, ...] | None = None
 
 
 def new_work_order(
@@ -67,7 +73,7 @@ def work_order_filter(
     return WorkOrderFilter(
         order_no=None if order_no is None else _order_no(order_no),
         machine_id=None if machine_id is None else _machine_id(machine_id),
-        status=None if status is None else _one_of(status, allowed=STATUS_LABELS, field="status"),
+        statuses=None if status is None else _statuses(status),
     )
 
 
@@ -91,6 +97,11 @@ def _order_no(value: object) -> str:
     if not ORDER_NO_PATTERN.fullmatch(text):
         raise InvalidWorkOrderError("order_no 格式不對，應該像 WO-00012")
     return text
+
+
+def _statuses(value: object) -> tuple[str, ...]:
+    status = _one_of(value, allowed=STATUS_FILTER_LABELS, field="status")
+    return UNRESOLVED_STATUSES if status == UNRESOLVED else (status,)
 
 
 def _one_of(value: object, *, allowed: dict[str, str], field: str) -> str:

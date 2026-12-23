@@ -13,14 +13,18 @@ class Settings(BaseSettings):
     embedding_model: str = "BAAI/bge-m3"
     max_upload_bytes: int = 20 * 1024 * 1024
 
-    # 回答問題用哪家 LLM；gemini 有免費額度，方便沒有 Claude 金鑰時試用
-    llm_provider: Literal["claude", "gemini"] = "claude"
+    # 回答問題用哪家 LLM；gemini 有免費額度，方便沒有 Claude 金鑰時試用；
+    # ollama 是地端模型，問題與文件片段都不離開自己的網路
+    llm_provider: Literal["claude", "gemini", "ollama"] = "claude"
     # None 時由 Anthropic SDK 自己找 ANTHROPIC_API_KEY 環境變數
     anthropic_api_key: str | None = None
     # 預設 Haiku（便宜、快）；要更好的回答品質改成 claude-sonnet-5-5
     llm_model: str = "claude-haiku-5-5"
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    # 要選支援工具呼叫的模型，助理模式才能用
+    ollama_model: str = "qwen2.5:7b"
     retrieval_top_k: int = 6
     # 低於這個 cosine 相似度的切塊視為不相關。實測範例文件：相關問題最高分 0.56～0.76，
     # 無關問題 0.44～0.62，兩者重疊，門檻只能濾掉明顯無關的；其餘靠 prompt 要求模型回「找不到」
