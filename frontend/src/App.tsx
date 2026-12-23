@@ -17,7 +17,7 @@ import { LoginPanel } from './components/LoginPanel'
 import { SourcePanel } from './components/SourcePanel'
 import { UsagePanel } from './components/UsagePanel'
 import { historyFor } from './lib/conversation'
-import { applyEvent, finishStream, isCreatingOrder, setConfirmation } from './lib/turns'
+import { applyEvent, failStream, finishStream, isCreatingOrder, setConfirmation } from './lib/turns'
 import type { Citation, Confirmation, DocumentInfo, Mode, Turn, User } from './types'
 
 type DraftTarget = { turnId: number; stepIndex: number }
@@ -123,11 +123,7 @@ export default function App() {
       })
       updateTurn(id, finishStream)
     } catch (error) {
-      updateTurn(id, (turn) => ({
-        ...turn,
-        status: 'error',
-        error: (error as Error).message,
-      }))
+      updateTurn(id, (turn) => failStream({ turn, message: (error as Error).message }))
     }
   }
 

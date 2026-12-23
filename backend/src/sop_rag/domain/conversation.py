@@ -8,7 +8,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from html import escape
 
-from sop_rag.domain.prompting import CITATION_PATTERN, build_user_message, render_documents
+from sop_rag.domain.prompting import (
+    CITATION_PATTERN,
+    NO_ANSWER,
+    build_user_message,
+    render_documents,
+)
 from sop_rag.domain.retrieval import Hit
 
 # 最多帶幾輪之前的對話。追問通常只指涉前一兩輪；帶太多會讓改寫被早就換過的話題帶偏，
@@ -60,11 +65,8 @@ _REWRITE_LABEL = re.compile(
     r"^(?:以下是|這是)?(?:改寫後的問題|改寫後的|改寫結果|改寫後|改寫|獨立的問題|獨立問題|問題)"
     r"(?:如下)?\s*[:：]\s*"
 )
-# 像問句的線索：問號或疑問詞。改寫結果沒有這些，多半是模型直接回答了問題
-_QUESTION_HINT = re.compile(
-    r"[?？]|什麼|甚麼|多少|多久|多長|哪|怎麼|怎樣|如何|為何|為什麼|是否|幾|誰|嗎|呢|"
-    r"有沒有|是不是|能不能|可不可以|要不要"
-)
+# 句子中間的句號類標點。改寫結果只有一句，中間出現這些代表模型寫了好幾句，多半是在回答
+_INNER_SENTENCE_END = re.compile(r"[。！；!;](?=.)")
 
 
 def recent_history(history: Sequence[HistoryTurn]) -> tuple[HistoryTurn, ...]:
@@ -98,14 +100,17 @@ def parse_rewritten(text: str, *, fallback: str) -> str:
     """從模型輸出取出改寫後的問題；取不出來就用原本的追問。
 
     取第一個去掉 Markdown 與標籤後還有內容的行（「改寫後的問題：」單獨一行時取下一行）。
-    帶引用編號、太長、或不像問句的，多半是模型直接回答了問題，拿去檢索只會更偏，所以退回原句。
+    明顯是答案的退回原句：帶引用編號、太長、講了拒答句、或一行裡寫了好幾句。
+    不靠疑問詞判斷：「請說明 PN-2002-B 的檢驗標準」「PN-2002-B 的檢驗標準」這類祈使句、
+    名詞句拿去檢索一樣有用。
     """
     candidates = (_unlabeled(line) for line in text.splitlines())
     question = next((line for line in candidates if line), "")
     is_answer_like = (
         CITATION_PATTERN.search(question) is not None
         or len(question) > MAX_REWRITTEN_CHARS
-        or _QUESTION_HINT.search(question) is None
+        or NO_ANSWER.rstrip("。") in question
+        or _INNER_SENTENCE_END.search(question) is not None
     )
     return fallback if not question or is_answer_like else question
 

@@ -162,8 +162,14 @@ def faithfulness_score(claims: Sequence[GradedClaim]) -> float | None:
     return sum(c.is_supported for c in claims) / len(claims)
 
 
-# 竄改測試用：數字（含小數）；引用編號 [n] 裡的數字另外排除
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# 竄改測試只改「量」：後面接單位或量詞的數字（500 小時、6 個月、4.5 MPa、200 元）。
+# 條列序號（1. 立即停機）、章節（第 3 節）、型號與代碼（VG32、PN-2002-B、CNC-A01）都不是量，
+# 改了不代表模型講錯數字，只會讓偵測率的分母有雜訊。前面緊貼英數字或連字號的也排除
+_UNITS = (
+    "小時|分鐘|秒|天|日|週|周|個月|月|年|次|元|萬|倍|%|％|°C|℃|度|公斤|公克|公分|公尺|毫米|"
+    "kgf|kg|mm|cm|μm|um|MPa|kPa|mΩ|Ω|pcs|片|張|台|人|條|顆|個|ppm"
+)
+_NUMBER = re.compile(rf"(?<![A-Za-z0-9.\-])\d+(?:\.\d+)?(?=\s*(?:{_UNITS}))")
 # 把數字加上這個值，模擬模型把片段裡的數字講錯
 TAMPER_OFFSET = 7
 
@@ -176,7 +182,7 @@ class Tampered:
 
 
 def tampered_answer(answer: str, *, sentences: Sequence[Sentence]) -> Tampered | None:
-    """把第一個有引用、又含數字的句子裡的第一個數字改掉，做出一個「引用了片段、數字卻講錯」的回答。
+    """把第一個有引用、又含帶單位數字的句子裡的第一個這種數字改掉，做出「引用了片段、數字卻講錯」的回答。
 
     用來量線上檢查抓不抓得到錯：題庫的自然回答幾乎都忠實，只看它們量不出檢查的偵測率。
     沒有這樣的句子時回 None，那一題不做竄改測試。

@@ -58,16 +58,7 @@ def answer_question(
     min_score: float,
 ) -> Iterator[AnswerEvent]:
     recent = recent_history(history)
-    standalone = question
-    if recent:
-        # 「那 B 料號呢？」直接拿去檢索會找不到東西，先請 LLM 補上前文指的是什麼
-        # 改寫要整段收完才能檢索，這段時間沒有事件往外送：使用者若在這時關掉頁面，
-        # 要等改寫回來、送出下一個事件時才會發現。輸出上限（REWRITE_MAX_TOKENS）讓這段等待有上限
-        rewritten = yield from _complete(
-            rewrite, message=build_rewrite_message(history=recent, question=question)
-        )
-        standalone = parse_rewritten(rewritten, fallback=question)
-        yield QuestionRewritten(standalone)
+    standalone = yield from _rewritten(rewrite=rewrite, history=recent, question=question)
     hits = find_relevant_hits(
         conn=conn,
         question=standalone,
@@ -96,8 +87,33 @@ def answer_question(
     answer = "".join(parts)
     citations = citations_for(answer=answer, hits=hits)
     yield AnswerCitations(citations)
-    if needs_check(answer=answer, has_citations=bool(citations)):
+    if needs_check(answer):
         yield from _check_faithfulness(check=check, answer=answer, hits=hits)
+
+
+def _rewritten(
+    *, rewrite: Generator, history: Sequence[HistoryTurn], question: str
+) -> PyGenerator[AnswerEvent, None, str]:
+    """有歷史時把追問改寫成獨立問題，回傳拿去檢索的問題；沒有歷史就是原句，不呼叫 LLM。
+
+    改寫失敗（LLM 錯誤，例如 Ollama 碰到輸出上限）或結果不合格時退回原句，跟 Claude、Gemini
+    被輸出上限截斷時的結果一致；rewritten 事件照樣送出，畫面上看得到實際拿去檢索的是原句。
+    改寫要整段收完才能檢索，這段時間沒有事件往外送：使用者若在這時關掉頁面，
+    要等改寫回來、送出下一個事件時才會發現。輸出上限（REWRITE_MAX_TOKENS）讓這段等待有上限。
+    """
+    if not history:
+        return question
+    try:
+        # 「那 B 料號呢？」直接拿去檢索會找不到東西，先請 LLM 補上前文指的是什麼
+        text = yield from _complete(
+            rewrite, message=build_rewrite_message(history=history, question=question)
+        )
+    except LlmError as error:
+        logger.warning("改寫追問失敗，改用原句檢索：%s", error)
+        text = ""
+    standalone = parse_rewritten(text, fallback=question)
+    yield QuestionRewritten(standalone)
+    return standalone
 
 
 def _check_faithfulness(

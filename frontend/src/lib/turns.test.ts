@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { ToolStep, Turn } from '../types'
-import { applyEvent, finishStream, INCOMPLETE_MESSAGE, isCreatingOrder, setConfirmation } from './turns'
+import {
+  applyEvent,
+  CHECK_INTERRUPTED_MESSAGE,
+  failStream,
+  finishStream,
+  INCOMPLETE_MESSAGE,
+  isCreatingOrder,
+  setConfirmation,
+} from './turns'
 
 const turn: Turn = {
   id: 1,
@@ -74,6 +82,29 @@ describe('finishStream', () => {
 
     expect(finishStream(done)).toBe(done)
     expect(finishStream(failed)).toBe(failed)
+  })
+})
+
+describe('串流中斷時不把已答完的回答降級', () => {
+  const answered = applyEvent(applyEvent(turn, { type: 'citations', citations: [] }), {
+    type: 'faithfulness',
+    faithfulness: { state: 'checking' },
+  })
+  const interrupted = { state: 'failed', message: CHECK_INTERRUPTED_MESSAGE }
+
+  it('正常結束時還在檢查中，改成未檢查', () => {
+    expect(finishStream(answered)).toMatchObject({ status: 'done', faithfulness: interrupted })
+  })
+
+  it('讀取出錯時，已答完的維持 done，只停掉檢查', () => {
+    expect(failStream({ turn: answered, message: 'network error' })).toMatchObject({
+      status: 'done',
+      faithfulness: interrupted,
+    })
+  })
+
+  it('還沒答完就出錯的標成失敗', () => {
+    expect(failStream({ turn, message: 'network error' })).toMatchObject({ status: 'error', error: 'network error' })
   })
 })
 

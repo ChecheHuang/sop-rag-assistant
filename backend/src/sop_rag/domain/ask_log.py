@@ -131,10 +131,14 @@ def build_ask_log(
     started = sum(isinstance(e, LlmStarted) for e in happened)
     usages = [e.usage for e in happened if isinstance(e, LlmFinished)]
     is_complete = len(usages) == started
+    # 引用送出時回答已經完整送到使用者面前；之後才中斷（多半是檢查依據時使用者關掉頁面），
+    # 這一題仍依內容算已回答或找不到，中斷的原因記在忠實度檢查那一欄
+    is_answered = any(isinstance(e, AnswerCitations) for e in happened)
+    answer_error = None if is_answered else error
     return AskLog(
         context=context,
-        status=ERROR if error is not None else _status(happened),
-        error=error,
+        status=ERROR if answer_error is not None else _status(happened),
+        error=answer_error,
         total_ms=total_ms,
         first_text_ms=next(
             (t.at_ms for t in events if isinstance(t.event, AnswerDelta) and t.event.text.strip()),
@@ -151,12 +155,13 @@ def build_ask_log(
         rewritten_question=next(
             (e.question for e in happened if isinstance(e, QuestionRewritten)), None
         ),
-        faithfulness=_faithfulness(events, total_ms=total_ms),
+        faithfulness=_faithfulness(events, total_ms=total_ms, error=error),
     )
 
 
 def summarize_usage(logs: Sequence[AskLog]) -> UsageSummary:
-    durations = [log.total_ms for log in logs if log.status != ERROR]
+    # 回答送出後的忠實度檢查不算：使用者等的是回答，檢查的時間另外記在 faithfulness.ms
+    durations = [_answer_ms(log) for log in logs if log.status != ERROR]
     tool_uses = [tool for log in logs for tool in log.tools]
     calls = Counter(tool.name for tool in tool_uses)
     errors = Counter(tool.name for tool in tool_uses if tool.is_error)
@@ -192,7 +197,9 @@ def window_start(*, now: datetime, days: int) -> datetime:
     return datetime.combine(first_day, time.min, tzinfo=TAIWAN)
 
 
-def _faithfulness(events: Sequence[TimedEvent], *, total_ms: int) -> FaithfulnessLog | None:
+def _faithfulness(
+    events: Sequence[TimedEvent], *, total_ms: int, error: str | None
+) -> FaithfulnessLog | None:
     started = next((t.at_ms for t in events if isinstance(t.event, FaithfulnessStarted)), None)
     if started is None:
         return None
@@ -214,7 +221,9 @@ def _faithfulness(events: Sequence[TimedEvent], *, total_ms: int) -> Faithfulnes
             return _failed_check(ms=at_ms - started, error=message)
         case _:
             # 檢查到一半使用者就關掉頁面，或其他例外中斷了串流
-            return _failed_check(ms=total_ms - started, error="檢查完成前就中斷")
+            return _failed_check(
+                ms=total_ms - started, error=f"檢查完成前就中斷：{error or '原因不明'}"
+            )
 
 
 def _failed_check(*, ms: int, error: str) -> FaithfulnessLog:
@@ -227,6 +236,10 @@ def _failed_check(*, ms: int, error: str) -> FaithfulnessLog:
         output_tokens=None,
         error=error,
     )
+
+
+def _answer_ms(log: AskLog) -> int:
+    return log.total_ms - (log.faithfulness.ms if log.faithfulness else 0)
 
 
 def _status(events: Sequence[AnswerEvent]) -> str:

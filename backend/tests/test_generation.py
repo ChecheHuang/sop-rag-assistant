@@ -99,3 +99,30 @@ def test_gemini_usage_keeps_the_latest_total_and_counts_thinking_as_output(monke
     answer = gemini.stream_answer(api_key="測試", model="m", system="", user_message="問題")
 
     assert list(answer) == [TokenUsage(input_tokens=100, output_tokens=25)]
+
+
+def test_gemini_logs_when_the_output_hits_the_limit(monkeypatch, caplog):
+    truncated = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(role="model", parts=[types.Part(text="PN-2002-B 的")]),
+                finish_reason=types.FinishReason.MAX_TOKENS,
+            )
+        ]
+    )
+
+    def fake_client(api_key):
+        models = SimpleNamespace(generate_content_stream=lambda **_: iter([truncated]))
+        return SimpleNamespace(models=models)
+
+    monkeypatch.setattr(gemini, "_client", fake_client)
+
+    pieces = list(
+        gemini.stream_answer(
+            api_key="測試", model="m", system="", user_message="問題", max_tokens=8
+        )
+    )
+
+    # 截斷的文字照樣交出去，但留下警告
+    assert pieces[0] == "PN-2002-B 的"
+    assert "碰到上限" in caplog.text

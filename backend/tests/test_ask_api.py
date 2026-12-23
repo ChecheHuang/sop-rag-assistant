@@ -293,17 +293,22 @@ def test_follow_up_is_rewritten_and_retrieval_uses_the_rewritten_question(client
     assert (log.llm_calls, log.input_tokens, log.output_tokens) == (2, 380, 23)
 
 
-def test_rewrite_failure_is_sent_as_error_event(client):
+def test_rewrite_failure_falls_back_to_the_original_follow_up(client):
     def failing_rewrite(user_message):
-        raise llm.LlmError("Gemini API 暫時無法使用（HTTP 503）")
+        raise llm.LlmError("Ollama 的回答超過長度上限被截斷，請把問題問得具體一點再試")
         yield
 
     app.dependency_overrides[get_rewriter] = lambda: failing_rewrite
 
-    events = ask(client, "那 B 呢？", history=HISTORY)
+    events = ask(client, "那它多久換一次？", history=HISTORY)
 
-    assert events == [("error", {"message": "Gemini API 暫時無法使用（HTTP 503）"})]
-    assert client.prompts == []
+    # 改寫失敗不讓整題失敗：用原句檢索、照常回答，畫面上看得到用的是原句
+    assert events[0] == ("rewritten", {"question": "那它多久換一次？"})
+    assert data_of(events, "citations")[0]["number"] == 1
+    (log,) = client.logs
+    assert (log.status, log.error, log.rewritten_question) == ("answered", None, "那它多久換一次？")
+    # 改寫那次呼叫沒拿到用量，整題的 token 照規則記 NULL
+    assert (log.llm_calls, log.input_tokens) == (2, None)
 
 
 def test_history_longer_than_the_limit_is_rejected(client):
@@ -369,7 +374,9 @@ def test_unsupported_sentences_are_sent_with_their_text(client):
         {
             "status": "checked",
             "sentences": 1,
-            "unsupported": [{"text": "每 500 小時更換潤滑油 [1]。", "cited": [1]}],
+            "unsupported": [
+                {"text": "每 500 小時更換潤滑油 [1]。", "cited": [1], "start": 0, "end": 18}
+            ],
         },
     )
     assert client.logs[0].faithfulness.unsupported == 1
@@ -431,9 +438,9 @@ def test_history_answer_longer_than_the_limit_is_rejected(client):
     "output",
     [
         "",
-        # 模型直接回答了，不是改寫：帶引用編號、或不像問句
+        # 模型直接回答了，不是改寫：帶引用編號、或寫了好幾句
         "潤滑油每 500 小時更換 [1]。",
-        "潤滑油每 500 小時更換。",
+        "潤滑油每 500 小時更換。油位低於下限要補充。",
     ],
 )
 def test_unusable_rewrite_falls_back_to_the_original_follow_up(client, output):

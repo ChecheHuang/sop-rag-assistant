@@ -27,16 +27,57 @@ def test_sentences_split_on_line_breaks_and_sentence_ends_keeping_citations():
     answer = "潤滑油每 500 小時更換 [1]。油壓要在 4.5 至 5.5 MPa [2]！\n- 每天清潔 [1][2]"
 
     assert answer_sentences(answer, count=3) == (
-        Sentence(text="潤滑油每 500 小時更換 [1]。", cited=(1,)),
-        Sentence(text="油壓要在 4.5 至 5.5 MPa [2]！", cited=(2,)),
-        Sentence(text="- 每天清潔 [1][2]", cited=(1, 2)),
+        Sentence(text="潤滑油每 500 小時更換 [1]。", cited=(1,), start=0, end=18),
+        Sentence(text="油壓要在 4.5 至 5.5 MPa [2]！", cited=(2,), start=18, end=41),
+        Sentence(text="- 每天清潔 [1][2]", cited=(1, 2), start=42, end=55),
     )
 
 
 def test_citation_after_the_full_stop_stays_with_its_sentence():
     (sentence,) = answer_sentences("潤滑油每 500 小時更換。[1]", count=1)
 
-    assert sentence == Sentence(text="潤滑油每 500 小時更換。[1]", cited=(1,))
+    assert (sentence.text, sentence.cited) == ("潤滑油每 500 小時更換。[1]", (1,))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "**重點：每 500 小時更換。**[1]",
+        "文件寫道：「每 500 小時更換。」[1]",
+        "需斷電（詳見第 3 節。）[1]",
+    ],
+)
+def test_citation_after_closing_marks_stays_with_its_sentence(answer):
+    (sentence,) = answer_sentences(answer, count=1)
+
+    assert (sentence.text, sentence.cited) == (answer, (1,))
+
+
+def test_positions_are_in_utf16_units_and_tell_repeated_sentences_apart():
+    answer = "甲😀乙 [1]。甲😀乙 [1]。"
+
+    first, second = answer_sentences(answer, count=1)
+
+    assert first.text == second.text
+    # 😀 在 JavaScript 是兩個 UTF-16 單位
+    assert (first.start, first.end, second.start, second.end) == (0, 9, 9, 18)
+
+
+def test_list_items_without_citations_use_the_citation_of_their_lead_in():
+    answer = "更換步驟如下 [1]：\n1. 關機\n2. 斷電\n\n另一段的事實沒有引用。"
+
+    lead, first, second, other = answer_sentences(answer, count=1)
+
+    assert (lead.cited, lead.context) == ((1,), ())
+    assert (first.cited, first.context, second.context) == ((), (1,), (1,))
+    # 空白行之後是另一段，不沿用
+    assert other.context == ()
+
+
+def test_code_fences_and_table_rules_are_not_sentences():
+    sentences = answer_sentences("```\n| 項目 | 值 |\n|---|---|\n```", count=1)
+
+    assert [s.text for s in sentences] == ["| 項目 | 值 |"]
 
 
 def test_empty_lines_bullets_and_made_up_numbers_are_not_checked():
@@ -54,10 +95,12 @@ def test_every_sentence_text_is_found_in_the_answer():
 
 
 def test_refusal_is_not_checked_but_uncited_answers_are():
-    assert not needs_check(answer=NO_ANSWER, has_citations=False)
-    assert not needs_check(answer="   ", has_citations=False)
-    assert needs_check(answer="潤滑油每 500 小時更換。", has_citations=False)
-    assert needs_check(answer=f"{NO_ANSWER}不過潤滑油… [1]", has_citations=True)
+    assert not needs_check(NO_ANSWER)
+    assert not needs_check(f"  {NO_ANSWER.rstrip('。')}\n")
+    assert not needs_check("   ")
+    assert needs_check("潤滑油每 500 小時更換。")
+    # 拒答後又補了內容，補的部分要查
+    assert needs_check(f"{NO_ANSWER}不過可參考品保課。")
 
 
 def test_check_message_only_includes_cited_fragments_with_original_numbers():
@@ -68,6 +111,15 @@ def test_check_message_only_includes_cited_fragments_with_original_numbers():
     assert 'index="1"' in message and 'index="2"' in message
     assert 'index="3"' not in message
     assert '<sentence id="2" cites="2">油壓 5 MPa [2]。</sentence>' in message
+
+
+def test_check_message_marks_list_items_with_their_context():
+    sentences = answer_sentences("更換步驟如下 [1]：\n1. 關機", count=3)
+
+    message = build_check_message(sentences=sentences, hits=HITS)
+
+    assert '<sentence id="2" cites="" context="1">1. 關機</sentence>' in message
+    assert 'index="1"' in message
 
 
 def test_check_message_escapes_sentences():
@@ -89,10 +141,26 @@ def test_parse_verdict_accepts_json_wrapped_in_a_code_block():
 
 @pytest.mark.parametrize(
     "text",
-    ["全部都有依據", '{"unsupported": [4]}', '{"unsupported": "2"}', '{"other": []}', "{壞掉"],
+    [
+        "全部都有依據",
+        '{"unsupported": [4]}',
+        '{"unsupported": "2"}',
+        '{"other": []}',
+        "{壞掉",
+        # bool 是 int 的子類別，不能被當成第 1 句
+        '{"unsupported": [true]}',
+    ],
 )
 def test_parse_verdict_rejects_malformed_output(text):
     sentences = answer_sentences("甲甲 [1]。乙乙 [2]。丙丙。", count=3)
 
     with pytest.raises(InvalidVerdictError):
         parse_verdict(text, sentences=sentences)
+
+
+def test_parse_verdict_skips_braces_in_explanations_before_the_json():
+    sentences = answer_sentences("甲甲 [1]。乙乙 [2]。丙丙。", count=3)
+
+    report = parse_verdict('第 {2} 句有問題：{"unsupported": [2]}', sentences=sentences)
+
+    assert [s.text for s in report.unsupported] == ["乙乙 [2]。"]

@@ -38,11 +38,11 @@ describe('toAnswerEvent', () => {
     expect(
       toAnswerEvent({
         event: 'faithfulness',
-        data: '{"status": "checked", "sentences": 2, "unsupported": [{"text": "甲。", "cited": [1]}]}',
+        data: '{"status": "checked", "sentences": 2, "unsupported": [{"text": "甲。", "cited": [1], "start": 3, "end": 5}]}',
       }),
     ).toEqual({
       type: 'faithfulness',
-      faithfulness: { state: 'checked', sentences: 2, unsupported: [{ text: '甲。', cited: [1] }] },
+      faithfulness: { state: 'checked', sentences: 2, unsupported: [{ text: '甲。', cited: [1], start: 3, end: 5 }] },
     })
     expect(toAnswerEvent({ event: 'faithfulness', data: '{"status": "failed", "message": "HTTP 503"}' })).toEqual({
       type: 'faithfulness',

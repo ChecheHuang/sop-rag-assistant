@@ -68,7 +68,7 @@ export function UsagePanel() {
           </div>
         ))}
       </dl>
-      <p className="usage-note">耗時不含失敗的問答；平均 token 只算供應商有回報用量的。</p>
+      <p className="usage-note">耗時（p50／p95）不含失敗的問答，也不含回答送完後的忠實度檢查；平均 token 只算供應商有回報用量的，也不含檢查。下方每一筆的總耗時含檢查，檢查多花的時間與 token 列在「依據檢查」欄。</p>
 
       <div className="usage-tables">
         <table>

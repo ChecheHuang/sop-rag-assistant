@@ -113,9 +113,10 @@ def test_parse_rewritten_skips_labels_and_markdown(text):
 @pytest.mark.parametrize(
     "text",
     [
-        # 模型直接回答了：帶引用編號，或是不像問句的敘述
+        # 模型直接回答了：帶引用編號、寫了好幾句、或講了拒答句
         "PN-2002-B 的允收標準是 ΔE ≤ 1.0 [1]。",
-        "PN-2002-B 的允收標準是 ΔE ≤ 1.0。",
+        "PN-2002-B 的允收標準是 ΔE ≤ 1.0。抽樣方式是 AQL 1.0。",
+        "文件中沒有相關資訊。",
         "改寫後的問題：",
     ],
 )
@@ -123,7 +124,14 @@ def test_parse_rewritten_falls_back_when_the_output_looks_like_an_answer(text):
     assert parse_rewritten(text, fallback="那 B 呢？") == "那 B 呢？"
 
 
-def test_parse_rewritten_accepts_questions_without_a_question_mark():
-    assert parse_rewritten("設備課收到通知後多久內要到場", fallback="x") == (
-        "設備課收到通知後多久內要到場"
-    )
+@pytest.mark.parametrize(
+    "text",
+    [
+        "設備課收到通知後多久內要到場",
+        "請說明 PN-2002-B 的檢驗標準",
+        "列出 CNC-A01 每週的保養項目。",
+        "PN-2002-B 的檢驗標準",
+    ],
+)
+def test_parse_rewritten_accepts_imperatives_and_noun_phrases(text):
+    assert parse_rewritten(text, fallback="x") == text

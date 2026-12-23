@@ -1,5 +1,6 @@
 """呼叫 Gemini 產生回答（串流）。介面與 adapters/claude.py 相同，可用 LLM_PROVIDER 切換。"""
 
+import logging
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from functools import lru_cache
@@ -9,6 +10,8 @@ from google.genai import errors, types
 
 from sop_rag.adapters.llm import LlmError, LlmRateLimitError
 from sop_rag.domain.tools import ModelTurn, TokenUsage, ToolCall, ToolOutcome, ToolSpec
+
+logger = logging.getLogger(__name__)
 
 HTTP_UNAUTHORIZED = {401, 403}
 HTTP_TOO_MANY_REQUESTS = 429
@@ -30,6 +33,7 @@ def stream_answer(
     """max_tokens 是 None 時不設上限（用模型的預設）。Gemini 的思考 token 也算在上限裡。"""
     client = _ready_client(api_key)
     usage = TokenUsage()
+    finish_reason = None
     with _translated_errors():
         for chunk in client.models.generate_content_stream(
             model=model,
@@ -42,9 +46,14 @@ def stream_answer(
             ),
         ):
             usage = _latest_usage(chunk=chunk, previous=usage)
+            finish_reason = _finish_reason(chunk) or finish_reason
             # 安全過濾或只有思考內容的片段沒有文字
             if chunk.text:
                 yield chunk.text
+    if finish_reason == types.FinishReason.MAX_TOKENS:
+        # 截斷的文字照樣交出去（改寫只用第一行、檢查的格式不對會報失敗），但要留下紀錄，
+        # 否則上限設得太小、思考 token 吃掉輸出時沒人知道
+        logger.warning("Gemini 的輸出碰到上限被截斷（max_tokens=%s）", max_tokens)
     yield usage
 
 
@@ -124,6 +133,11 @@ def _latest_usage(*, chunk: types.GenerateContentResponse, previous: TokenUsage)
     return TokenUsage(
         input_tokens=usage.prompt_token_count, output_tokens=sum(outputs) if outputs else None
     )
+
+
+def _finish_reason(chunk: types.GenerateContentResponse) -> types.FinishReason | None:
+    candidates = chunk.candidates or []
+    return candidates[0].finish_reason if candidates else None
 
 
 def _parts(chunk: types.GenerateContentResponse) -> list[types.Part]:

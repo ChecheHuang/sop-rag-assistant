@@ -1,4 +1,4 @@
-import type { AnswerEvent, Faithfulness } from '../types'
+import type { AnswerEvent, Faithfulness, UnsupportedSentence } from '../types'
 
 export type RawEvent = { event: string; data: string }
 
@@ -49,7 +49,7 @@ export const toAnswerEvent = ({ event, data }: RawEvent): AnswerEvent | null => 
 const toFaithfulness = (payload: {
   status: string
   sentences?: number
-  unsupported?: { text: string; cited: number[] }[]
+  unsupported?: UnsupportedSentence[]
   message?: string
 }): Faithfulness => {
   if (payload.status === 'checked')

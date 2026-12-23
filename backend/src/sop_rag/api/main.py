@@ -496,9 +496,15 @@ def _as_sse(events: Iterator[AnswerEvent]) -> Iterator[ServerSentEvent]:
                         data={
                             "status": "checked",
                             "sentences": len(report.sentences),
-                            # 原文片段，前端在回答裡找到它再標示；不送位置，因為兩邊算字元的方式不同
+                            # start／end 是 UTF-16 單位的位置，前端直接拿來切回答字串
                             "unsupported": [
-                                {"text": s.text, "cited": list(s.cited)} for s in report.unsupported
+                                {
+                                    "text": s.text,
+                                    "cited": list(s.cited or s.context),
+                                    "start": s.start,
+                                    "end": s.end,
+                                }
+                                for s in report.unsupported
                             ],
                         },
                     )

@@ -57,10 +57,13 @@ export type ToolStep = {
   confirmation?: Confirmation
 }
 
+/** 沒依據的句子：原文、引用編號，以及在回答裡的位置（UTF-16 單位，可以直接拿來切字串） */
+export type UnsupportedSentence = { text: string; cited: number[]; start: number; end: number }
+
 /** 回答送完後逐句檢查依據的進度與結果；拒答與助理模式不檢查，所以沒有這個欄位 */
 export type Faithfulness =
   | { state: 'checking' }
-  | { state: 'checked'; sentences: number; unsupported: { text: string; cited: number[] }[] }
+  | { state: 'checked'; sentences: number; unsupported: UnsupportedSentence[] }
   | { state: 'failed'; message: string }
 
 export type AnswerEvent =

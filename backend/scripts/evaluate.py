@@ -8,6 +8,7 @@
     uv run python scripts/evaluate.py          # 評估檢索（不呼叫 LLM），寫到 eval/results.md
     uv run python scripts/evaluate.py --llm    # 改用 LLM 實際回答，寫到 eval/llm_results.md
     uv run python scripts/evaluate.py --followups  # 多輪追問的檢索，更新 eval/results.md 最後一節
+    uv run python scripts/evaluate.py --tamper     # 只重跑竄改測試，更新 eval/llm_results.md 那一節
 
 呼叫 LLM 的部分會限速（--rpm，預設每分鐘 10 次），超過頻率限制或暫時失敗時等一下再重試。
 
@@ -58,9 +59,10 @@ from sop_rag.domain.faithfulness import (
     InvalidVerdictError,
     answer_sentences,
     build_check_message,
+    needs_check,
     parse_verdict,
 )
-from sop_rag.domain.prompting import NO_ANSWER
+from sop_rag.domain.prompting import NO_ANSWER, build_user_message
 from sop_rag.domain.retrieval import Hit, relevant_hits
 from sop_rag.services.answering import AnswerCitations, AnswerDelta, answer_question
 from sop_rag.services.generation import (
@@ -102,6 +104,7 @@ LLM_RETRIES = 3
 # 每分鐘最多呼叫幾次 LLM；Gemini 免費版的上限依模型不同，預設抓保守一點
 DEFAULT_REQUESTS_PER_MINUTE = 10
 FOLLOWUP_HEADING = "## 多輪追問"
+TAMPER_HEADING = "## 竄改測試：檢查抓不抓得到講錯的數字"
 FOLLOWUP_STRATEGIES = ("追問原句", "前文問題＋追問", "LLM 改寫（預設）")
 
 # 拿來比較的重排序模型：v2-m3 較大較準，base 約一半大小
@@ -408,6 +411,95 @@ def timed(generate: Generator, *, durations: list[float]) -> Generator:
     return call
 
 
+def check_tampered(*, answer: str, hits: Sequence[Hit], check: Generator) -> TamperResult | None:
+    """竄改回答裡一個帶單位的數字再檢查一次；沒有可以改的數字回 None（那一題不做）。"""
+    tampered = tampered_answer(answer, sentences=answer_sentences(answer, count=len(hits)))
+    if tampered is None:
+        return None
+    sentences = answer_sentences(tampered.answer, count=len(hits))
+    output = check(build_check_message(sentences=sentences, hits=hits))
+    text = "".join(item for item in output if isinstance(item, str))
+    try:
+        report = parse_verdict(text, sentences=sentences)
+    except InvalidVerdictError as error:
+        print(f"竄改測試的檢查格式不對：{error}", file=sys.stderr)
+        return TamperResult(is_detected=None, false_flags=0)
+    flagged = {s.text for s in report.unsupported}
+    return TamperResult(
+        is_detected=tampered.sentence in flagged,
+        false_flags=len(flagged - {tampered.sentence}),
+    )
+
+
+def run_tamper(
+    *, conn: psycopg.Connection, questions: Sequence[EvalQuestion], embed: Callable, pacer: Pacer
+) -> tuple[list[TamperResult], int]:
+    """只跑竄改測試：重新回答每一題（跟 /ask 單輪同一份訊息），有可改的數字就竄改後檢查。
+
+    不跑評分者與原本的線上檢查，省下一半以上的 LLM 呼叫。
+    回傳（竄改的結果, 跑完的題數）；額度用完時停下來，題數會少於題庫。
+    """
+    settings = get_settings()
+    generate = paced(build_generator(settings), pacer=pacer)
+    check = paced(build_checker(settings), pacer=pacer)
+
+    def run(question: EvalQuestion) -> TamperResult | None:
+        hits = find_relevant_hits(
+            conn=conn,
+            question=question.question,
+            embed=embed,
+            rerank=keep_order,
+            role=EVALUATION_ROLE,
+            top_k=settings.retrieval_top_k,
+            min_score=settings.min_relevance_score,
+        )
+        if not hits:
+            return None
+        output = generate(build_user_message(question=question.question, hits=hits))
+        answer = "".join(item for item in output if isinstance(item, str))
+        result = (
+            check_tampered(answer=answer, hits=hits, check=check) if needs_check(answer) else None
+        )
+        print(f"{question.id} 完成", file=sys.stderr)
+        return result
+
+    results: list[TamperResult] = []
+    completed = 0
+    for question in questions:
+        try:
+            result = run(question)
+        except LlmError as error:
+            print(f"{question.id} 重試後仍失敗，停在這裡：{error}", file=sys.stderr)
+            break
+        completed += 1
+        results = [*results, result] if result is not None else results
+    return results, completed
+
+
+def tamper_section(attempted: Sequence[TamperResult], *, note: str) -> list[str]:
+    """偵測率的分母是全部竄改過的回答；檢查失敗算沒標出，另外列出次數，不從分母拿掉。"""
+    failed = sum(t.is_detected is None for t in attempted)
+    detected = sum(t.is_detected is True for t in attempted)
+    rate = f"（{percent(detected / len(attempted))}）" if attempted else ""
+    return [
+        TAMPER_HEADING,
+        "",
+        "題庫的自然回答幾乎都忠實，只看它們量不出檢查的偵測率。所以對每個檢查過的回答，"
+        f"把第一個有引用的句子裡第一個帶單位的數字加 {TAMPER_OFFSET}（例如 500 小時 → 507 小時），"
+        "其他不動，再交給線上檢查一次（`domain/evaluation.py` 的 `tampered_answer`）。"
+        "條列序號、章節、型號與料號裡的數字不改。" + note,
+        "",
+        "| 項目 | 數字 |",
+        "|---|---:|",
+        f"| 竄改的回答 | {len(attempted)} |",
+        f"| 被改的那一句被標出來 | {detected}/{len(attempted)}{rate} |",
+        f"| 其中檢查本身失敗（輸出格式不對，算沒標出） | {failed} |",
+        "| 同時把沒改的句子標成沒依據（誤報）的回答 | "
+        f"{sum(t.false_flags > 0 for t in attempted)} |",
+        "",
+    ]
+
+
 def run_llm(
     *,
     conn: psycopg.Connection,
@@ -435,24 +527,6 @@ def run_llm(
             print(f"評分失敗：{error}：{text[:200]}", file=sys.stderr)
             return None, str(error)
 
-    def tamper_check(*, answer: str, hits: Sequence[Hit]) -> TamperResult | None:
-        tampered = tampered_answer(answer, sentences=answer_sentences(answer, count=len(hits)))
-        if tampered is None:
-            return None
-        sentences = answer_sentences(tampered.answer, count=len(hits))
-        output = check(build_check_message(sentences=sentences, hits=hits))
-        text = "".join(item for item in output if isinstance(item, str))
-        try:
-            report = parse_verdict(text, sentences=sentences)
-        except InvalidVerdictError as error:
-            print(f"竄改測試的檢查格式不對：{error}", file=sys.stderr)
-            return TamperResult(is_detected=None, false_flags=0)
-        flagged = {s.text for s in report.unsupported}
-        return TamperResult(
-            is_detected=tampered.sentence in flagged,
-            false_flags=len(flagged - {tampered.sentence}),
-        )
-
     def run(question: EvalQuestion) -> LlmResult:
         common = {
             "conn": conn,
@@ -477,7 +551,7 @@ def run_llm(
             graded(answer=answer, hits=hits) if check_result is not None else (None, None)
         )
         tamper = (
-            tamper_check(answer=answer, hits=hits)
+            check_tampered(answer=answer, hits=hits, check=check)
             if isinstance(check_result, FaithfulnessChecked)
             else None
         )
@@ -559,8 +633,6 @@ def llm_section(results: Sequence[LlmResult], *, model: str, check_seconds: Sequ
 
     missed = [r for r in results if r.question.is_answerable and not r.evidence_in_context]
     attempted = [r.tamper for r in results if r.tamper is not None]
-    tampers = [t for t in attempted if t.is_detected is not None]
-    detected = sum(t.is_detected for t in tampers)
 
     def miss_row(r: LlmResult) -> str:
         refused = NO_ANSWER in r.answer
@@ -645,22 +717,7 @@ def llm_section(results: Sequence[LlmResult], *, model: str, check_seconds: Sequ
             f"| 線上檢查：沒標記 | {agree(flagged=False, grader=True)} | "
             f"{agree(flagged=False, grader=False)} |",
             "",
-            "## 竄改測試：檢查抓不抓得到講錯的數字",
-            "",
-            "題庫的自然回答幾乎都忠實，只看它們量不出檢查的偵測率。所以對每個檢查過的回答，"
-            f"把第一個有引用、含數字的句子裡的第一個數字加 {TAMPER_OFFSET}（例如 500 → 507），"
-            "其他不動，再交給線上檢查一次（`domain/evaluation.py` 的 `tampered_answer`）。",
-            "",
-            "| 項目 | 數字 |",
-            "|---|---:|",
-            f"| 竄改的回答 | {len(attempted)} |",
-            f"| 檢查的輸出格式不對（不計入下面兩列） | {len(attempted) - len(tampers)} |",
-            f"| 被改的那一句被標出來 | {detected}/{len(tampers)}"
-            + (f"（{percent(detected / len(tampers))}）" if tampers else "")
-            + " |",
-            "| 同時把沒改的句子標成沒依據（誤報）的回答 | "
-            f"{sum(t.false_flags > 0 for t in tampers)} |",
-            "",
+            *tamper_section(attempted, note=""),
             "## 檢索沒撈到答案切塊的題目",
             "",
             "可回答題裡，答案切塊沒有進到 prompt 的題目。這時正確的行為是拒答。",
@@ -805,10 +862,13 @@ def followup_section(results: Sequence[FollowUpResult], *, model: str) -> str:
 
 
 def replace_section(*, report: str, heading: str, section: str) -> str:
-    """把報告裡從 heading 開始到結尾的那一節換掉；沒有這一節就接在最後。這一節固定放最後。"""
+    """把報告裡從 heading 到下一個同層標題（## ）之前的那一節換掉；沒有這一節就接在最後。"""
     start = report.find(f"\n{heading}\n")
-    kept = report if start == -1 else report[: start + 1]
-    return f"{kept.rstrip()}\n\n{section}"
+    if start == -1:
+        return f"{report.rstrip()}\n\n{section}"
+    following = report.find("\n## ", start + len(heading) + 2)
+    rest = "" if following == -1 else report[following:]
+    return f"{report[: start + 1]}{section.rstrip()}\n{rest}"
 
 
 def write_report(*, path: Path, lines: Sequence[str]) -> None:
@@ -821,6 +881,11 @@ def write_report(*, path: Path, lines: Sequence[str]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
+    parser.add_argument(
+        "--tamper",
+        action="store_true",
+        help="只重跑竄改測試（重新回答、竄改、檢查），更新 eval/llm_results.md 的那一節",
     )
     parser.add_argument(
         "--followups",
@@ -871,6 +936,24 @@ def main() -> None:
             write_report(
                 path=RESULTS_FILE,
                 lines=[replace_section(report=existing, heading=FOLLOWUP_HEADING, section=section)],
+            )
+            return
+
+        if args.tamper:
+            results, completed = run_tamper(
+                conn=conn, questions=questions, embed=lambda t: embed(texts=t), pacer=pacer
+            )
+            note = (
+                f"這一節由 `scripts/evaluate.py --tamper` 單獨重跑（`{model_name(settings)}`），"
+                "回答是重新產生的，跟上面幾節不是同一批回答。"
+                f"這次跑完題庫 {len(questions)} 題中的 {completed} 題"
+                + ("。" if completed == len(questions) else "（LLM 重試後仍失敗而停止）。")
+            )
+            existing = LLM_RESULTS_FILE.read_text(encoding="utf-8")
+            section = "\n".join(tamper_section(results, note=note))
+            write_report(
+                path=LLM_RESULTS_FILE,
+                lines=[replace_section(report=existing, heading=TAMPER_HEADING, section=section)],
             )
             return
 

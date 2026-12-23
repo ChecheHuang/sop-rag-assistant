@@ -282,11 +282,49 @@ def test_faithfulness_check_time_and_usage_are_logged_apart_from_the_answer():
     assert (log.status, log.llm_calls, log.input_tokens) == ("answered", 1, 200)
 
 
-def test_failed_or_interrupted_check_is_logged_as_failed():
-    failed = build(FaithfulnessStarted(), AnswerDelta(""), FaithfulnessFailed("HTTP 503"))
-    interrupted = build(FaithfulnessStarted(), error="使用者在回答完成前中斷連線")
+def test_failed_check_is_logged_on_the_check_and_the_question_stays_answered():
+    failed = build(
+        AnswerDelta("應立即停機 [1]"),
+        AnswerCitations([CITATION]),
+        FaithfulnessStarted(),
+        FaithfulnessFailed("HTTP 503"),
+    )
 
+    assert (failed.status, failed.error) == ("answered", None)
     assert (failed.faithfulness.status, failed.faithfulness.error) == ("failed", "HTTP 503")
-    assert failed.faithfulness.ms == 200
-    assert (interrupted.faithfulness.status, interrupted.faithfulness.ms) == ("failed", 2000)
+    assert failed.faithfulness.ms == 100
     assert build(AnswerDelta(NO_ANSWER), AnswerCitations([])).faithfulness is None
+
+
+def test_disconnect_during_the_check_does_not_turn_the_answer_into_an_error():
+    interrupted = build(
+        AnswerDelta("應立即停機 [1]"),
+        AnswerCitations([CITATION]),
+        FaithfulnessStarted(),
+        error="使用者在回答完成前中斷連線",
+    )
+
+    assert (interrupted.status, interrupted.error) == ("answered", None)
+    assert interrupted.faithfulness.status == "failed"
+    assert "使用者在回答完成前中斷連線" in interrupted.faithfulness.error
+    assert interrupted.faithfulness.ms == 2000 - 200
+
+
+def test_disconnect_before_citations_is_still_an_error():
+    log = build(AnswerDelta("應立即"), error="使用者在回答完成前中斷連線")
+
+    assert (log.status, log.error) == ("error", "使用者在回答完成前中斷連線")
+
+
+def test_latency_percentiles_leave_out_the_faithfulness_check():
+    checked = build(
+        AnswerDelta("應立即停機 [1]"),
+        AnswerCitations([CITATION]),
+        FaithfulnessStarted(),
+        FaithfulnessFailed("HTTP 503"),
+    )
+
+    summary = summarize_usage([checked])
+
+    # total_ms 2000，檢查從第 200 毫秒到第 300 毫秒
+    assert (summary.p50_ms, summary.p95_ms) == (1900, 1900)

@@ -146,20 +146,23 @@ def test_malformed_grades_are_rejected(text):
         parse_graded_claims(text)
 
 
-def test_tampering_changes_the_first_number_of_a_cited_sentence_but_not_citations():
+def test_tampering_changes_the_first_quantity_of_a_cited_sentence():
     answer = (
-        "步驟如下：\n- 第 [1] 項沒有數字 [1]。\n- 油壓 4.5 至 5.5 MPa [2]。\n- 每 500 小時 [1]。"
+        "步驟如下：\n1. 立即停機 [1]。\n- 詳見第 3 節 [1]。\n- 用 VG32 潤滑油 [2]。"
+        "\n- PN-2002-B 的油壓 4.5 MPa，每 500 小時更換 [1]。"
     )
     sentences = answer_sentences(answer, count=2)
 
     tampered = tampered_answer(answer, sentences=sentences)
 
+    # 序號、章節、型號、料號都不是量，不改；改的是第一個帶單位的數字
     assert tampered == Tampered(
-        answer=answer.replace("油壓 4.5", "油壓 11.5"), sentence="- 油壓 11.5 至 5.5 MPa [2]。"
+        answer=answer.replace("4.5 MPa", "11.5 MPa"),
+        sentence="- PN-2002-B 的油壓 11.5 MPa，每 500 小時更換 [1]。",
     )
 
 
 def test_tampering_skips_answers_without_cited_numbers():
-    answer = "PN 的數字 500 沒有引用。外觀無刮傷 [1]。"
+    answer = "保養 500 小時沒有引用。外觀無刮傷，用 VG32 [1]。"
 
     assert tampered_answer(answer, sentences=answer_sentences(answer, count=1)) is None

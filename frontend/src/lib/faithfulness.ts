@@ -1,28 +1,52 @@
 import type { Faithfulness } from '../types'
+import { BOLD } from './citations'
 
-export type MarkedSegment = { text: string; isUnsupported: boolean }
+/** 回答裡的一段文字：粗體與否、是否落在忠實度檢查標出的句子裡 */
+export type AnswerRun = {
+  text: string
+  isBold: boolean
+  isUnsupported: boolean
+  /** 這段是某個沒依據句子的最後一段：畫面在這裡補一次給螢幕閱讀器的說明 */
+  endsUnsupported: boolean
+}
+
+type Range = { start: number; end: number }
+
+const BOLD_ALL = new RegExp(BOLD.source, 'g')
+const BOLD_MARKER_LENGTH = 2
+
+const covers = ({ ranges, start, end }: { ranges: Range[]; start: number; end: number }): boolean =>
+  ranges.some((range) => range.start <= start && end <= range.end)
 
 /**
- * 把回答切成「有依據／沒依據」的段落。後端送的是沒依據的句子原文（不送位置：Python 與 JavaScript
- * 算字元的方式不同，遇到表情符號這類字就會錯開），這裡依序在回答裡找出來；找不到的句子略過。
+ * 把回答切成文字段落，同時標出粗體與沒依據的句子。
+ *
+ * 範圍是後端送來的位置（UTF-16 單位，跟 JavaScript 的字串索引一樣），直接切原文：同一句出現兩次時
+ * 標得到對的那一次。粗體的 ** 先找出來、切段時丟掉，所以句子的邊界落在粗體中間也不會印出字面的 **。
+ * 沒有範圍時，結果跟 parseAnswer 的粗體切法相同。
  */
-export const markUnsupported = ({ answer, unsupported }: { answer: string; unsupported: string[] }): MarkedSegment[] => {
-  const { segments, end } = unsupported.reduce<{ segments: MarkedSegment[]; end: number }>(
-    (acc, sentence) => {
-      const start = sentence ? answer.indexOf(sentence, acc.end) : -1
-      if (start === -1) return acc
-      return {
-        segments: [
-          ...acc.segments,
-          ...(start > acc.end ? [{ text: answer.slice(acc.end, start), isUnsupported: false }] : []),
-          { text: sentence, isUnsupported: true },
-        ],
-        end: start + sentence.length,
-      }
-    },
-    { segments: [], end: 0 },
-  )
-  return end < answer.length ? [...segments, { text: answer.slice(end), isUnsupported: false }] : segments
+export const answerRuns = ({ answer, unsupported }: { answer: string; unsupported: Range[] }): AnswerRun[] => {
+  const bolds = [...answer.matchAll(BOLD_ALL)].map((m) => ({ start: m.index, end: m.index + m[0].length }))
+  const markers = bolds.flatMap((bold) => [
+    { start: bold.start, end: bold.start + BOLD_MARKER_LENGTH },
+    { start: bold.end - BOLD_MARKER_LENGTH, end: bold.end },
+  ])
+  const inner = bolds.map((bold) => ({ start: bold.start + BOLD_MARKER_LENGTH, end: bold.end - BOLD_MARKER_LENGTH }))
+  // 回答若跟檢查時的不一樣（理論上不會），超出範圍的位置直接略過，不要切錯字
+  const ranges = unsupported.filter((r) => 0 <= r.start && r.start < r.end && r.end <= answer.length)
+  const cuts = [
+    ...new Set([0, answer.length, ...[...markers, ...ranges].flatMap((r) => [r.start, r.end])]),
+  ].sort((a, b) => a - b)
+  return cuts
+    .slice(0, -1)
+    .map((start, i) => ({ start, end: cuts[i + 1] }))
+    .filter(({ start, end }) => end > start && !covers({ ranges: markers, start, end }))
+    .map(({ start, end }) => ({
+      text: answer.slice(start, end),
+      isBold: covers({ ranges: inner, start, end }),
+      isUnsupported: covers({ ranges, start, end }),
+      endsUnsupported: ranges.some((range) => range.end === end),
+    }))
 }
 
 /** 回答下方的檢查狀態說明 */

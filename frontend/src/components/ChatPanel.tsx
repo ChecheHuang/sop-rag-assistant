@@ -112,7 +112,7 @@ export function ChatPanel({
                   selected={selected?.turnId === turn.id ? selected.number : null}
                   onSelect={(citation) => onSelect(turn.id, citation)}
                   unsupported={
-                    turn.faithfulness?.state === 'checked' ? turn.faithfulness.unsupported.map((s) => s.text) : []
+                    turn.faithfulness?.state === 'checked' ? turn.faithfulness.unsupported : []
                   }
                 />
               )}
