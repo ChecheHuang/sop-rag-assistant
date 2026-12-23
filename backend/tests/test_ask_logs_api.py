@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sop_rag.adapters import db
 from sop_rag.api.main import app, get_embedder, get_generator
 from sop_rag.config import get_settings
-from sop_rag.domain.ask_log import AskContext, AskLog, ToolUse
+from sop_rag.domain.ask_log import AskContext, AskLog, FaithfulnessLog, ToolUse
 from sop_rag.services.ask_logging import build_ask_log_saver
 
 pytestmark = pytest.mark.db
@@ -37,6 +37,15 @@ LOG = AskLog(
     input_tokens=None,
     output_tokens=None,
     rewritten_question="上週哪一台 AOI 的實際良率最低？",
+    faithfulness=FaithfulnessLog(
+        status="checked",
+        sentences=4,
+        unsupported=1,
+        ms=850,
+        input_tokens=410,
+        output_tokens=12,
+        error=None,
+    ),
 )
 
 
@@ -80,6 +89,15 @@ def test_saved_log_can_be_read_back_newest_first(client):
         "input_tokens": None,
         "output_tokens": None,
         "rewritten_question": "上週哪一台 AOI 的實際良率最低？",
+        "faithfulness": {
+            "status": "checked",
+            "sentences": 4,
+            "unsupported": 1,
+            "ms": 850,
+            "input_tokens": 410,
+            "output_tokens": 12,
+            "error": None,
+        },
     }
 
 

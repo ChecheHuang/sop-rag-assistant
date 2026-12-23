@@ -31,6 +31,23 @@ describe('toAnswerEvent', () => {
       type: 'rewritten',
       question: 'PN-2002-B 的檢驗標準？',
     })
+    expect(toAnswerEvent({ event: 'faithfulness', data: '{"status": "checking"}' })).toEqual({
+      type: 'faithfulness',
+      faithfulness: { state: 'checking' },
+    })
+    expect(
+      toAnswerEvent({
+        event: 'faithfulness',
+        data: '{"status": "checked", "sentences": 2, "unsupported": [{"text": "甲。", "cited": [1]}]}',
+      }),
+    ).toEqual({
+      type: 'faithfulness',
+      faithfulness: { state: 'checked', sentences: 2, unsupported: [{ text: '甲。', cited: [1] }] },
+    })
+    expect(toAnswerEvent({ event: 'faithfulness', data: '{"status": "failed", "message": "HTTP 503"}' })).toEqual({
+      type: 'faithfulness',
+      faithfulness: { state: 'failed', message: 'HTTP 503' },
+    })
     expect(toAnswerEvent({ event: 'ping', data: '{}' })).toBeNull()
   })
 

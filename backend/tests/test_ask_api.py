@@ -11,6 +11,7 @@ from sop_rag.api.main import (
     app,
     get_agent_chat,
     get_ask_log_saver,
+    get_checker,
     get_embedder,
     get_generator,
     get_rewriter,
@@ -45,7 +46,13 @@ def parse_sse(body: str) -> list[tuple[str, object]]:
 def client(admin, headers_for):
     prompts = []
     rewrites = []
+    checks = []
     logs = []
+
+    def fake_check(user_message):
+        checks.append(user_message)
+        yield '{"unsupported": []}'
+        yield TokenUsage(input_tokens=120, output_tokens=6)
 
     def fake_rewrite(user_message):
         rewrites.append(user_message)
@@ -61,6 +68,7 @@ def client(admin, headers_for):
     app.dependency_overrides[get_embedder] = lambda: fake_embed
     app.dependency_overrides[get_generator] = lambda: fake_generate
     app.dependency_overrides[get_rewriter] = lambda: fake_rewrite
+    app.dependency_overrides[get_checker] = lambda: fake_check
     # 問答紀錄收在清單裡，不寫進開發用的資料庫；真的寫入由 test_ask_logs_api.py 測
     app.dependency_overrides[get_ask_log_saver] = lambda: logs.append
     test_client = TestClient(app, headers=headers_for(admin))
@@ -70,12 +78,18 @@ def client(admin, headers_for):
     )
     test_client.prompts = prompts
     test_client.rewrites = rewrites
+    test_client.checks = checks
     test_client.logs = logs
     yield test_client
     app.dependency_overrides.clear()
     with db.connect(get_settings().database_url) as conn:
         conn.execute("DELETE FROM documents WHERE filename LIKE %s", (PREFIX + "%",))
         conn.execute("DELETE FROM work_orders WHERE description LIKE %s", (PREFIX + "%",))
+
+
+def data_of(events, name):
+    """第一個叫 name 的事件的資料。"""
+    return next(data for event, data in events if event == name)
 
 
 def ask(client, question, *, path="/ask", headers=None, history=None):
@@ -91,8 +105,8 @@ def test_answer_streams_deltas_then_citations(client):
 
     deltas = [data["text"] for name, data in events if name == "delta"]
     assert "".join(deltas) == "每 500 小時更換潤滑油 [1]。"
-    name, citations = events[-1]
-    assert name == "citations"
+    assert [name for name, _ in events][-3:] == ["citations", "faithfulness", "faithfulness"]
+    citations = data_of(events, "citations")
     assert citations[0]["number"] == 1
     assert citations[0]["filename"] == PREFIX + "保養.md"
     assert citations[0]["location"] == "保養"
@@ -202,7 +216,7 @@ def test_restricted_document_never_reaches_the_prompt_of_other_roles(client, sta
     # 一般同仁：沒有任何看得到的切塊，連模型都沒呼叫
     assert as_staff == [("delta", {"text": NO_ANSWER}), ("citations", [])]
     assert len(client.prompts) == 1 and "五萬元" in client.prompts[0]
-    assert as_admin[-1][1][0]["filename"] == PREFIX + "核決.md"
+    assert data_of(as_admin, "citations")[0]["filename"] == PREFIX + "核決.md"
 
 
 def _document_id(client, filename):
@@ -266,7 +280,7 @@ def test_follow_up_is_rewritten_and_retrieval_uses_the_rewritten_question(client
     events = ask(client, "那無關的那個呢？", history=HISTORY)
 
     assert events[0] == ("rewritten", {"question": "潤滑油多久換一次？"})
-    assert events[-1][0] == "citations" and events[-1][1][0]["filename"] == PREFIX + "保養.md"
+    assert data_of(events, "citations")[0]["filename"] == PREFIX + "保養.md"
     assert "CNC-A01 要保養什麼？" in client.rewrites[0]
     assert "<question>那無關的那個呢？</question>" in client.rewrites[0]
     # 回答時也附上歷史，問題用改寫後的版本、原話附在後面
@@ -315,3 +329,90 @@ def test_agent_gets_the_history_in_its_first_message(client):
     assert started[0].startswith("<history>")
     assert "CNC-A01 要保養什麼？" in started[0] and started[0].endswith("問題：那它多久換一次？")
     assert client.rewrites == []
+
+
+def test_answer_is_checked_sentence_by_sentence_after_citations(client):
+    events = ask(client, "潤滑油多久換？")
+
+    assert events[-2:] == [
+        ("faithfulness", {"status": "checking"}),
+        ("faithfulness", {"status": "checked", "sentences": 1, "unsupported": []}),
+    ]
+    (message,) = client.checks
+    assert '<sentence id="1" cites="1">每 500 小時更換潤滑油 [1]。</sentence>' in message
+    assert "潤滑油每 500 小時更換" in message
+    (log,) = client.logs
+    assert vars(log.faithfulness) == {
+        "status": "checked",
+        "sentences": 1,
+        "unsupported": 0,
+        "ms": log.faithfulness.ms,
+        "input_tokens": 120,
+        "output_tokens": 6,
+        "error": None,
+    }
+    # 回答本身的用量不含檢查，檢查另外記
+    assert (log.llm_calls, log.input_tokens, log.output_tokens) == (1, 300, 15)
+
+
+def test_unsupported_sentences_are_sent_with_their_text(client):
+    def flagging_check(user_message):
+        yield '```json\n{"unsupported": [1]}\n```'
+        yield TokenUsage(input_tokens=120, output_tokens=9)
+
+    app.dependency_overrides[get_checker] = lambda: flagging_check
+
+    events = ask(client, "潤滑油多久換？")
+
+    assert events[-1] == (
+        "faithfulness",
+        {
+            "status": "checked",
+            "sentences": 1,
+            "unsupported": [{"text": "每 500 小時更換潤滑油 [1]。", "cited": [1]}],
+        },
+    )
+    assert client.logs[0].faithfulness.unsupported == 1
+
+
+@pytest.mark.parametrize(
+    ("verdict", "message"),
+    [
+        (
+            llm.LlmError("Gemini API 暫時無法使用（HTTP 503）"),
+            "Gemini API 暫時無法使用（HTTP 503）",
+        ),
+        ("全部都有依據", "忠實度檢查的結果不是 JSON"),
+    ],
+)
+def test_check_failure_keeps_the_answer_and_reports_unchecked(client, verdict, message):
+    def failing_check(user_message):
+        if isinstance(verdict, Exception):
+            raise verdict
+        yield verdict
+
+    app.dependency_overrides[get_checker] = lambda: failing_check
+
+    events = ask(client, "潤滑油多久換？")
+
+    assert "".join(d["text"] for n, d in events if n == "delta") == "每 500 小時更換潤滑油 [1]。"
+    assert data_of(events, "citations")[0]["number"] == 1
+    assert events[-1] == ("faithfulness", {"status": "failed", "message": message})
+    (log,) = client.logs
+    # 回答已經送出：這一題仍算已回答，只是檢查失敗
+    assert (log.status, log.error) == ("answered", None)
+    assert (log.faithfulness.status, log.faithfulness.error) == ("failed", message)
+
+
+def test_refusal_is_not_checked(client):
+    def refusing_generate(user_message):
+        yield NO_ANSWER
+        yield TokenUsage(input_tokens=300, output_tokens=5)
+
+    app.dependency_overrides[get_generator] = lambda: refusing_generate
+
+    events = ask(client, "潤滑油多久換？")
+
+    assert "faithfulness" not in [name for name, _ in events]
+    assert client.checks == []
+    assert client.logs[0].faithfulness is None

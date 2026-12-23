@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatRate, formatSeconds, formatTokens, formatTools } from './usage'
+import { formatFaithfulness, formatRate, formatSeconds, formatTokens, formatTools } from './usage'
 
 describe('使用紀錄的數字', () => {
   it('耗時換成秒，沒有資料時不顯示 0', () => {
@@ -15,6 +15,14 @@ describe('使用紀錄的數字', () => {
   it('token 分輸入與輸出，沒拿到的那一邊單獨標示', () => {
     expect(formatTokens({ input: 1234.4, output: 56 })).toBe('1,234／56')
     expect(formatTokens({ input: 0, output: null })).toBe('0／—')
+  })
+
+  it('忠實度檢查：沒檢查、失敗、幾句無依據', () => {
+    const checked = { status: 'checked' as const, sentences: 5, unsupported: 1, ms: 900, input_tokens: 400, output_tokens: 9, error: null }
+
+    expect(formatFaithfulness(null)).toBe('—')
+    expect(formatFaithfulness({ ...checked, status: 'failed', sentences: null, unsupported: null, error: 'HTTP 503' })).toBe('未檢查（失敗）')
+    expect(formatFaithfulness(checked)).toBe('1／5 句無依據')
   })
 
   it('工具依呼叫順序列出並標出失敗的', () => {

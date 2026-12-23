@@ -13,6 +13,9 @@ from sop_rag.domain.events import (
     AnswerCitations,
     AnswerDelta,
     AnswerEvent,
+    FaithfulnessChecked,
+    FaithfulnessFailed,
+    FaithfulnessStarted,
     LlmFinished,
     LlmStarted,
     QuestionRewritten,
@@ -21,6 +24,9 @@ from sop_rag.domain.prompting import NO_ANSWER
 
 ASK = "ask"
 AGENT = "agent"
+
+CHECKED = "checked"
+CHECK_FAILED = "failed"
 
 ANSWERED = "answered"
 NOT_FOUND = "not_found"
@@ -58,6 +64,21 @@ class ToolUse:
 
 
 @dataclass(frozen=True)
+class FaithfulnessLog:
+    """回答送完後那次忠實度檢查的結果與代價。用量跟回答本身分開記，才看得出檢查多花了多少。"""
+
+    status: str
+    # 檢查了幾句、幾句沒有依據；檢查失敗時是 None
+    sentences: int | None
+    unsupported: int | None
+    # 從開始檢查到有結果（或失敗）的毫秒數
+    ms: int
+    input_tokens: int | None
+    output_tokens: int | None
+    error: str | None
+
+
+@dataclass(frozen=True)
 class AskLog:
     context: AskContext
     status: str
@@ -72,6 +93,8 @@ class AskLog:
     output_tokens: int | None
     # 有之前的對話時，追問改寫成、實際拿去檢索的問題；單輪問答與助理模式是 None
     rewritten_question: str | None = None
+    # 沒有檢查（拒答、助理模式、還沒答完就失敗）是 None
+    faithfulness: FaithfulnessLog | None = None
 
 
 @dataclass(frozen=True)
@@ -128,6 +151,7 @@ def build_ask_log(
         rewritten_question=next(
             (e.question for e in happened if isinstance(e, QuestionRewritten)), None
         ),
+        faithfulness=_faithfulness(events, total_ms=total_ms),
     )
 
 
@@ -166,6 +190,43 @@ def window_start(*, now: datetime, days: int) -> datetime:
     """「最近 N 天」從哪一刻起算：含今天，從台灣時間的零點開始。"""
     first_day = now.astimezone(TAIWAN).date() - timedelta(days=days - 1)
     return datetime.combine(first_day, time.min, tzinfo=TAIWAN)
+
+
+def _faithfulness(events: Sequence[TimedEvent], *, total_ms: int) -> FaithfulnessLog | None:
+    started = next((t.at_ms for t in events if isinstance(t.event, FaithfulnessStarted)), None)
+    if started is None:
+        return None
+    ended = next(
+        (t for t in events if isinstance(t.event, FaithfulnessChecked | FaithfulnessFailed)), None
+    )
+    match ended:
+        case TimedEvent(at_ms=at_ms, event=FaithfulnessChecked(report=report, usage=usage)):
+            return FaithfulnessLog(
+                status=CHECKED,
+                sentences=len(report.sentences),
+                unsupported=len(report.unsupported),
+                ms=at_ms - started,
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                error=None,
+            )
+        case TimedEvent(at_ms=at_ms, event=FaithfulnessFailed(message=message)):
+            return _failed_check(ms=at_ms - started, error=message)
+        case _:
+            # 檢查到一半使用者就關掉頁面，或其他例外中斷了串流
+            return _failed_check(ms=total_ms - started, error="檢查完成前就中斷")
+
+
+def _failed_check(*, ms: int, error: str) -> FaithfulnessLog:
+    return FaithfulnessLog(
+        status=CHECK_FAILED,
+        sentences=None,
+        unsupported=None,
+        ms=ms,
+        input_tokens=None,
+        output_tokens=None,
+        error=error,
+    )
 
 
 def _status(events: Sequence[AnswerEvent]) -> str:

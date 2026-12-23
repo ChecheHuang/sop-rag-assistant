@@ -57,12 +57,19 @@ export type ToolStep = {
   confirmation?: Confirmation
 }
 
+/** 回答送完後逐句檢查依據的進度與結果；拒答與助理模式不檢查，所以沒有這個欄位 */
+export type Faithfulness =
+  | { state: 'checking' }
+  | { state: 'checked'; sentences: number; unsupported: { text: string; cited: number[] }[] }
+  | { state: 'failed'; message: string }
+
 export type AnswerEvent =
   | { type: 'delta'; text: string }
   /** 有之前的對話時，追問改寫成、實際拿去檢索的問題 */
   | { type: 'rewritten'; question: string }
   | { type: 'tool'; step: ToolStep }
   | { type: 'citations'; citations: Citation[] }
+  | { type: 'faithfulness'; faithfulness: Faithfulness }
   | { type: 'error'; message: string }
 
 /** 送給後端的前幾輪對話；後端不存對話，追問要看的前文每次都由前端帶 */
@@ -78,6 +85,7 @@ export type Turn = {
   citations: Citation[]
   status: 'streaming' | 'done' | 'error'
   error?: string
+  faithfulness?: Faithfulness
 }
 
 /** 一次問答的紀錄；token 供應商沒回報時是 null */
@@ -98,6 +106,16 @@ export type AskLog = {
   input_tokens: number | null
   output_tokens: number | null
   rewritten_question: string | null
+  /** 沒有檢查時是 null；檢查失敗時 sentences、unsupported 是 null */
+  faithfulness: {
+    status: 'checked' | 'failed'
+    sentences: number | null
+    unsupported: number | null
+    ms: number
+    input_tokens: number | null
+    output_tokens: number | null
+    error: string | null
+  } | null
 }
 
 export type AskLogPage = { total: number; items: AskLog[] }

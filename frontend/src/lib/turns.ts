@@ -9,6 +9,7 @@ export const applyEvent = (turn: Turn, event: AnswerEvent): Turn => {
     return { ...turn, steps: [...turn.steps, step] }
   }
   if (event.type === 'citations') return { ...turn, citations: event.citations, status: 'done' }
+  if (event.type === 'faithfulness') return { ...turn, faithfulness: event.faithfulness }
   return { ...turn, status: 'error', error: event.message }
 }
 

@@ -46,6 +46,13 @@ describe('applyEvent', () => {
     )
   })
 
+  it('檢查結果在回答結束後才到，不改變回答的狀態', () => {
+    const done = applyEvent(turn, { type: 'citations', citations: [] })
+    const checked = applyEvent(done, { type: 'faithfulness', faithfulness: { state: 'failed', message: '逾時' } })
+
+    expect([checked.status, checked.faithfulness]).toEqual(['done', { state: 'failed', message: '逾時' }])
+  })
+
   it('錯誤事件把這一輪標成失敗', () => {
     expect(applyEvent(turn, { type: 'error', message: '金鑰無效' })).toMatchObject({
       status: 'error',

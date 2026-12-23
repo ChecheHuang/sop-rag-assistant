@@ -1,10 +1,13 @@
-"""回答問題：（有歷史時先改寫追問）→ 向量化問題 → 混合檢索 → 門檻判斷 → LLM 串流回答 → 對應引用。"""
+"""回答問題：（有歷史時先改寫追問）→ 向量化問題 → 混合檢索 → 門檻判斷 → LLM 串流回答 → 對應引用
+→ 逐句檢查回答有沒有被引用的片段支持。"""
 
+import logging
 from collections.abc import Generator as PyGenerator
 from collections.abc import Iterator, Sequence
 
 import psycopg
 
+from sop_rag.adapters.llm import LlmError
 from sop_rag.domain.conversation import (
     HistoryTurn,
     build_answer_message,
@@ -16,15 +19,28 @@ from sop_rag.domain.events import (
     AnswerCitations,
     AnswerDelta,
     AnswerEvent,
+    FaithfulnessChecked,
+    FaithfulnessFailed,
+    FaithfulnessStarted,
     LlmFinished,
     LlmStarted,
     QuestionRewritten,
 )
+from sop_rag.domain.faithfulness import (
+    InvalidVerdictError,
+    answer_sentences,
+    build_check_message,
+    needs_check,
+    parse_verdict,
+)
 from sop_rag.domain.prompting import NO_ANSWER, citations_for
+from sop_rag.domain.retrieval import Hit
 from sop_rag.domain.tools import TokenUsage
 from sop_rag.services.generation import Generator
 from sop_rag.services.ingestion import Embedder
 from sop_rag.services.retrieval import Reranker, find_relevant_hits
+
+logger = logging.getLogger(__name__)
 
 
 def answer_question(
@@ -35,6 +51,7 @@ def answer_question(
     embed: Embedder,
     generate: Generator,
     rewrite: Generator,
+    check: Generator,
     rerank: Reranker,
     role: str,
     top_k: int,
@@ -74,7 +91,38 @@ def answer_question(
         else:
             parts.append(item)
             yield AnswerDelta(item)
-    yield AnswerCitations(citations_for(answer="".join(parts), hits=hits))
+    answer = "".join(parts)
+    citations = citations_for(answer=answer, hits=hits)
+    yield AnswerCitations(citations)
+    if needs_check(answer=answer, has_citations=bool(citations)):
+        yield from _check_faithfulness(check=check, answer=answer, hits=hits)
+
+
+def _check_faithfulness(
+    *, check: Generator, answer: str, hits: Sequence[Hit]
+) -> Iterator[AnswerEvent]:
+    """回答已經送完才檢查，所以檢查失敗不能讓整題變成失敗。
+
+    改送 FaithfulnessFailed，前端顯示「未檢查」，原因留在 log。
+    """
+    sentences = answer_sentences(answer, count=len(hits))
+    if not sentences:
+        return
+    yield FaithfulnessStarted()
+    parts: list[str] = []
+    usage = TokenUsage()
+    try:
+        for item in check(build_check_message(sentences=sentences, hits=hits)):
+            if isinstance(item, TokenUsage):
+                usage = item
+            else:
+                parts.append(item)
+        report = parse_verdict("".join(parts), sentences=sentences)
+    except (LlmError, InvalidVerdictError) as error:
+        logger.warning("忠實度檢查失敗：%s", error)
+        yield FaithfulnessFailed(str(error))
+        return
+    yield FaithfulnessChecked(report=report, usage=usage)
 
 
 def _complete(generate: Generator, message: str) -> PyGenerator[AnswerEvent, None, str]:

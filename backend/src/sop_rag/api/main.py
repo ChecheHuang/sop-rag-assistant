@@ -41,6 +41,9 @@ from sop_rag.domain.events import (
     AnswerCitations,
     AnswerDelta,
     AnswerEvent,
+    FaithfulnessChecked,
+    FaithfulnessFailed,
+    FaithfulnessStarted,
     QuestionRewritten,
 )
 from sop_rag.domain.prompting import Citation
@@ -56,7 +59,13 @@ from sop_rag.services.agent import AgentChat, build_agent_chat, run_agent
 from sop_rag.services.answering import answer_question
 from sop_rag.services.aoi_reports import AoiReports, build_aoi_reports
 from sop_rag.services.ask_logging import AskLogSaver, build_ask_log_saver, with_ask_log
-from sop_rag.services.generation import Generator, build_generator, build_rewriter, model_name
+from sop_rag.services.generation import (
+    Generator,
+    build_checker,
+    build_generator,
+    build_rewriter,
+    model_name,
+)
 from sop_rag.services.ingestion import (
     Embedder,
     InvalidDocumentError,
@@ -137,6 +146,10 @@ def get_generator() -> Generator:
 
 def get_rewriter() -> Generator:
     return build_rewriter(get_settings())
+
+
+def get_checker() -> Generator:
+    return build_checker(get_settings())
 
 
 def get_aoi_reports() -> AoiReports | None:
@@ -373,11 +386,13 @@ def ask(
     user: CurrentUser,
     generate: Annotated[Generator, Depends(get_generator)],
     rewrite: Annotated[Generator, Depends(get_rewriter)],
+    check: Annotated[Generator, Depends(get_checker)],
     save_log: SaveAskLog,
     cleanup: Cleanup,
 ) -> Iterator[ServerSentEvent]:
-    """SSE：有歷史時先送 rewritten（改寫後拿去檢索的問題），接著一連串 delta（回答文字），
-    最後一個 citations（引用的切塊）；出錯時送 error。"""
+    """SSE：有歷史時先送 rewritten（改寫後拿去檢索的問題），接著一連串 delta（回答文字）、
+    一個 citations（引用的切塊），最後是 faithfulness（checking → checked 或 failed，
+    拒答時不送）；回答途中出錯時送 error。"""
     settings = get_settings()
     events = answer_question(
         conn=conn,
@@ -386,6 +401,7 @@ def ask(
         embed=embed,
         generate=generate,
         rewrite=rewrite,
+        check=check,
         rerank=rerank,
         role=user.role,
         top_k=settings.retrieval_top_k,
@@ -472,6 +488,24 @@ def _as_sse(events: Iterator[AnswerEvent]) -> Iterator[ServerSentEvent]:
                     yield ServerSentEvent(
                         event="citations", data=[CitationOut.of(c).model_dump() for c in citations]
                     )
+                case FaithfulnessStarted():
+                    yield ServerSentEvent(event="faithfulness", data={"status": "checking"})
+                case FaithfulnessChecked(report=report):
+                    yield ServerSentEvent(
+                        event="faithfulness",
+                        data={
+                            "status": "checked",
+                            "sentences": len(report.sentences),
+                            # 原文片段，前端在回答裡找到它再標示；不送位置，因為兩邊算字元的方式不同
+                            "unsupported": [
+                                {"text": s.text, "cited": list(s.cited)} for s in report.unsupported
+                            ],
+                        },
+                    )
+                case FaithfulnessFailed(message=message):
+                    yield ServerSentEvent(
+                        event="faithfulness", data={"status": "failed", "message": message}
+                    )
     except llm.LlmError as error:
         # 串流已經開始，HTTP 狀態碼改不了，只能用事件告訴前端
         yield ServerSentEvent(event="error", data={"message": str(error)})
@@ -480,6 +514,16 @@ def _as_sse(events: Iterator[AnswerEvent]) -> Iterator[ServerSentEvent]:
 class ToolUseOut(BaseModel):
     name: str
     is_error: bool
+
+
+class FaithfulnessOut(BaseModel):
+    status: str
+    sentences: int | None
+    unsupported: int | None
+    ms: int
+    input_tokens: int | None
+    output_tokens: int | None
+    error: str | None
 
 
 class AskLogOut(BaseModel):
@@ -499,6 +543,7 @@ class AskLogOut(BaseModel):
     input_tokens: int | None
     output_tokens: int | None
     rewritten_question: str | None
+    faithfulness: FaithfulnessOut | None
 
     @classmethod
     def of(cls, log: AskLog) -> "AskLogOut":
@@ -508,6 +553,7 @@ class AskLogOut(BaseModel):
                 **vars(log),
                 "role_label": ROLE_LABELS[log.context.role],
                 "tools": [vars(tool) for tool in log.tools],
+                "faithfulness": vars(log.faithfulness) if log.faithfulness else None,
             }
         )
 

@@ -71,7 +71,10 @@ CREATE TABLE ask_logs (
     input_tokens  integer,
     output_tokens integer,
     -- 多輪追問時改寫成、實際拿去檢索的問題；單輪問答與助理模式是 NULL
-    rewritten_question text
+    rewritten_question text,
+    -- 回答後的忠實度檢查：{"status": "checked"|"failed", "sentences", "unsupported", "ms",
+    -- "input_tokens", "output_tokens", "error"}；沒有檢查（拒答、助理模式）是 NULL
+    faithfulness  jsonb
 );
 
 CREATE INDEX ask_logs_asked_at ON ask_logs (asked_at);

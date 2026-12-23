@@ -1,6 +1,7 @@
 """依設定選擇 LLM 供應商，組出「使用者訊息 → 逐段回答文字」的 Generator。
 
-回答、改寫追問各用一個 Generator，差別只在系統提示；三家 adapter 都只要提供 stream_answer。
+回答、改寫追問、檢查忠實度各用一個 Generator，差別只在系統提示；
+三家 adapter 都只要提供 stream_answer。
 """
 
 from collections.abc import Callable, Iterator
@@ -8,6 +9,7 @@ from collections.abc import Callable, Iterator
 from sop_rag.adapters import claude, gemini, ollama
 from sop_rag.config import Settings
 from sop_rag.domain.conversation import REWRITE_SYSTEM_PROMPT
+from sop_rag.domain.faithfulness import FAITHFULNESS_SYSTEM_PROMPT
 from sop_rag.domain.prompting import SYSTEM_PROMPT
 from sop_rag.domain.tools import TokenUsage
 
@@ -37,6 +39,10 @@ def build_generator(settings: Settings) -> Generator:
 
 def build_rewriter(settings: Settings) -> Generator:
     return build_prompted(settings=settings, system=REWRITE_SYSTEM_PROMPT)
+
+
+def build_checker(settings: Settings) -> Generator:
+    return build_prompted(settings=settings, system=FAITHFULNESS_SYSTEM_PROMPT)
 
 
 def model_name(settings: Settings) -> str:

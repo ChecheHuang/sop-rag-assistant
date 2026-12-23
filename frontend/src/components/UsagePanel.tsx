@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react'
 import { listAskLogs, usageSummary } from '../api'
-import { formatRate, formatSeconds, formatTokens, formatTools, STATUS_LABELS } from '../lib/usage'
+import {
+  formatFaithfulness,
+  formatRate,
+  formatSeconds,
+  formatTokens,
+  formatTools,
+  STATUS_LABELS,
+} from '../lib/usage'
 import type { AskLogPage, UsageSummary } from '../types'
 
 const SUMMARY_DAYS = 7
@@ -117,6 +124,7 @@ export function UsagePanel() {
               <th className="number">總耗時</th>
               <th className="number">LLM 次數</th>
               <th className="number">token</th>
+              <th>依據檢查</th>
               <th>模型</th>
             </tr>
           </thead>
@@ -141,6 +149,15 @@ export function UsagePanel() {
                 <td className="number">{formatSeconds(log.total_ms)}</td>
                 <td className="number">{log.llm_calls}</td>
                 <td className="number">{formatTokens({ input: log.input_tokens, output: log.output_tokens })}</td>
+                <td className="nowrap">
+                  {formatFaithfulness(log.faithfulness)}
+                  {log.faithfulness && (
+                    <span className="reason">
+                      多花 {formatSeconds(log.faithfulness.ms)}、token{' '}
+                      {formatTokens({ input: log.faithfulness.input_tokens, output: log.faithfulness.output_tokens })}
+                    </span>
+                  )}
+                </td>
                 <td className="nowrap">{log.model}</td>
               </tr>
             ))}

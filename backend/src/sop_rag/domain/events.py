@@ -5,6 +5,7 @@
 
 from dataclasses import dataclass
 
+from sop_rag.domain.faithfulness import FaithfulnessReport
 from sop_rag.domain.prompting import Citation
 from sop_rag.domain.tools import TokenUsage, ToolCall
 from sop_rag.domain.work_orders import NewWorkOrder
@@ -37,6 +38,25 @@ class AnswerCitations:
 
 
 @dataclass(frozen=True)
+class FaithfulnessStarted:
+    """回答送完後開始逐句檢查依據；前端據此顯示「檢查中」。"""
+
+
+@dataclass(frozen=True)
+class FaithfulnessChecked:
+    report: FaithfulnessReport
+    # 檢查這次呼叫的用量，跟回答的用量分開記
+    usage: TokenUsage
+
+
+@dataclass(frozen=True)
+class FaithfulnessFailed:
+    """檢查本身失敗（LLM 錯誤、結果格式不對）。已送出的回答不受影響，但要讓使用者知道沒檢查。"""
+
+    message: str
+
+
+@dataclass(frozen=True)
 class LlmStarted:
     """開始呼叫一次 LLM。跟 LlmFinished 分開送，呼叫到一半失敗時才知道有一次的用量沒拿到。"""
 
@@ -47,5 +67,13 @@ class LlmFinished:
 
 
 AnswerEvent = (
-    AnswerDelta | QuestionRewritten | AgentToolStep | AnswerCitations | LlmStarted | LlmFinished
+    AnswerDelta
+    | QuestionRewritten
+    | AgentToolStep
+    | AnswerCitations
+    | LlmStarted
+    | LlmFinished
+    | FaithfulnessStarted
+    | FaithfulnessChecked
+    | FaithfulnessFailed
 )

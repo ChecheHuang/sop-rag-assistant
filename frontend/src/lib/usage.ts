@@ -19,5 +19,11 @@ export const formatTokens = ({ input, output }: { input: number | null; output: 
   return `${text(input)}／${text(output)}`
 }
 
+export const formatFaithfulness = (faithfulness: AskLog['faithfulness']): string => {
+  if (!faithfulness) return NO_DATA
+  if (faithfulness.status === 'failed') return '未檢查（失敗）'
+  return `${faithfulness.unsupported}／${faithfulness.sentences} 句無依據`
+}
+
 export const formatTools = (tools: AskLog['tools']): string =>
   tools.map((tool) => (tool.is_error ? `${tool.name}（失敗）` : tool.name)).join(' → ') || NO_DATA

@@ -5,12 +5,12 @@ from datetime import datetime
 import psycopg
 from psycopg.types.json import Jsonb
 
-from sop_rag.domain.ask_log import AskContext, AskLog, ToolUse
+from sop_rag.domain.ask_log import AskContext, AskLog, FaithfulnessLog, ToolUse
 
 CONTEXT_COLUMNS = "asked_at, username, role, mode, provider, model, question"
 RESULT_COLUMNS = (
     "status, error, total_ms, first_text_ms, llm_calls, tools, input_tokens, output_tokens,"
-    " rewritten_question"
+    " rewritten_question, faithfulness"
 )
 
 
@@ -19,8 +19,14 @@ def insert(*, conn: psycopg.Connection, log: AskLog) -> None:
         f"INSERT INTO ask_logs ({CONTEXT_COLUMNS}, {RESULT_COLUMNS})"
         " VALUES (%(asked_at)s, %(username)s, %(role)s, %(mode)s, %(provider)s, %(model)s,"
         " %(question)s, %(status)s, %(error)s, %(total_ms)s, %(first_text_ms)s, %(llm_calls)s,"
-        " %(tools)s, %(input_tokens)s, %(output_tokens)s, %(rewritten_question)s)",
-        {**vars(log.context), **vars(log), "tools": Jsonb([vars(tool) for tool in log.tools])},
+        " %(tools)s, %(input_tokens)s, %(output_tokens)s, %(rewritten_question)s,"
+        " %(faithfulness)s)",
+        {
+            **vars(log.context),
+            **vars(log),
+            "tools": Jsonb([vars(tool) for tool in log.tools]),
+            "faithfulness": Jsonb(vars(log.faithfulness)) if log.faithfulness else None,
+        },
     )
 
 
@@ -48,7 +54,7 @@ def count(conn: psycopg.Connection) -> int:
 def _ask_log(row: tuple) -> AskLog:
     context_size = len(CONTEXT_COLUMNS.split(", "))
     status, error, total_ms, first_text_ms, llm_calls, tools, *tokens = row[context_size:]
-    input_tokens, output_tokens, rewritten_question = tokens
+    input_tokens, output_tokens, rewritten_question, faithfulness = tokens
     return AskLog(
         context=AskContext(*row[:context_size]),
         status=status,
@@ -60,4 +66,5 @@ def _ask_log(row: tuple) -> AskLog:
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         rewritten_question=rewritten_question,
+        faithfulness=FaithfulnessLog(**faithfulness) if faithfulness else None,
     )

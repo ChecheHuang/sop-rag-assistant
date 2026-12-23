@@ -9,6 +9,7 @@ from sop_rag.domain.ask_log import (
     AskContext,
     AskLog,
     DailyCount,
+    FaithfulnessLog,
     TimedEvent,
     ToolStats,
     ToolUse,
@@ -21,9 +22,13 @@ from sop_rag.domain.events import (
     AgentToolStep,
     AnswerCitations,
     AnswerDelta,
+    FaithfulnessChecked,
+    FaithfulnessFailed,
+    FaithfulnessStarted,
     LlmFinished,
     LlmStarted,
 )
+from sop_rag.domain.faithfulness import FaithfulnessReport, Sentence
 from sop_rag.domain.prompting import NO_ANSWER, Citation
 from sop_rag.domain.retrieval import Hit
 from sop_rag.domain.tools import TokenUsage, ToolCall
@@ -43,6 +48,9 @@ CITATION = Citation(
     hit=Hit(chunk_id=1, document_id=1, filename="a.md", content="停機", source={}, score=0.9),
     location="",
 )
+
+
+SENTENCE = Sentence(text="應立即停機 [1]", cited=(1,))
 
 
 def step(name, *, is_error=False):
@@ -249,3 +257,36 @@ def test_failure_to_save_does_not_break_the_answer_but_is_logged(caplog):
 
     assert list(logged(events=iter(events), save=broken_save)) == events
     assert "問答紀錄寫入失敗" in caplog.text and "資料庫連不上" in caplog.text
+
+
+def test_faithfulness_check_time_and_usage_are_logged_apart_from_the_answer():
+    report = FaithfulnessReport(sentences=(SENTENCE, SENTENCE), unsupported=(SENTENCE,))
+    log = build(
+        LlmStarted(),
+        AnswerDelta("應立即停機 [1]"),
+        finished(input_tokens=200, output_tokens=30),
+        AnswerCitations([CITATION]),
+        FaithfulnessStarted(),
+        FaithfulnessChecked(report=report, usage=TokenUsage(input_tokens=90, output_tokens=7)),
+    )
+
+    assert log.faithfulness == FaithfulnessLog(
+        status="checked",
+        sentences=2,
+        unsupported=1,
+        ms=100,
+        input_tokens=90,
+        output_tokens=7,
+        error=None,
+    )
+    assert (log.status, log.llm_calls, log.input_tokens) == ("answered", 1, 200)
+
+
+def test_failed_or_interrupted_check_is_logged_as_failed():
+    failed = build(FaithfulnessStarted(), AnswerDelta(""), FaithfulnessFailed("HTTP 503"))
+    interrupted = build(FaithfulnessStarted(), error="使用者在回答完成前中斷連線")
+
+    assert (failed.faithfulness.status, failed.faithfulness.error) == ("failed", "HTTP 503")
+    assert failed.faithfulness.ms == 200
+    assert (interrupted.faithfulness.status, interrupted.faithfulness.ms) == ("failed", 2000)
+    assert build(AnswerDelta(NO_ANSWER), AnswerCitations([])).faithfulness is None

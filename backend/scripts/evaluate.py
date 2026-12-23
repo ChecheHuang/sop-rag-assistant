@@ -36,23 +36,45 @@ from sop_rag.domain.auth import ADMIN, document_audience
 from sop_rag.domain.chunking import DEFAULT_MAX_CHARS, DEFAULT_OVERLAP
 from sop_rag.domain.conversation import build_rewrite_message, parse_rewritten
 from sop_rag.domain.evaluation import (
+    GRADER_SYSTEM_PROMPT,
+    TAMPER_OFFSET,
     EvalQuestion,
     FollowUp,
+    GradedClaim,
+    build_grader_message,
     concatenated_question,
+    faithfulness_score,
     first_relevant_rank,
     is_relevant,
     mean_reciprocal_rank,
     parse_followups,
+    parse_graded_claims,
     parse_questions,
     recall_at_k,
+    tampered_answer,
+)
+from sop_rag.domain.events import FaithfulnessChecked, FaithfulnessFailed
+from sop_rag.domain.faithfulness import (
+    InvalidVerdictError,
+    answer_sentences,
+    build_check_message,
+    parse_verdict,
 )
 from sop_rag.domain.prompting import NO_ANSWER
 from sop_rag.domain.retrieval import Hit, relevant_hits
 from sop_rag.services.answering import AnswerCitations, AnswerDelta, answer_question
-from sop_rag.services.generation import Generator, build_generator, build_rewriter, model_name
+from sop_rag.services.generation import (
+    Generator,
+    build_checker,
+    build_generator,
+    build_prompted,
+    build_rewriter,
+    model_name,
+)
 from sop_rag.services.ingestion import Embedder, ingest_document
 from sop_rag.services.retrieval import (
     CANDIDATES,
+    find_relevant_hits,
     keep_order,
     rerank_with_model,
     retrieve_hybrid,
@@ -350,52 +372,230 @@ def misses_table(results_by_strategy: dict[str, list[QuestionResult]]) -> str:
     return "\n".join([header, "|---|---|" + "---:|" * len(names), *rows])
 
 
+@dataclass(frozen=True)
+class TamperResult:
+    # 檢查的輸出格式不對時是 None（不計入偵測率，另外列出次數）
+    is_detected: bool | None
+    # 沒改過的句子被標成沒依據的句數（誤報）
+    false_flags: int
+
+
+@dataclass(frozen=True)
+class LlmResult:
+    question: EvalQuestion
+    answer: str
+    is_correct: bool
+    # 答案切塊有沒有被放進 prompt（檢索有沒有撈到）；無答案題是 False
+    evidence_in_context: bool
+    # 線上的逐句檢查：拒答時沒有檢查是 None
+    check: FaithfulnessChecked | FaithfulnessFailed | None
+    # 評分者的判定；拒答不評分是 None，評分失敗時 claims 是 None、grade_error 有原因
+    claims: tuple[GradedClaim, ...] | None
+    grade_error: str | None
+    # 竄改測試：把一句的數字改掉後再檢查一次。沒做（沒檢查、沒有含數字的引用句）是 None
+    tamper: TamperResult | None = None
+
+
+def timed(generate: Generator, *, durations: list[float]) -> Generator:
+    """記下每次成功呼叫花的秒數（不含限速的等待），用來算檢查多花多少時間。"""
+
+    def call(message: str) -> Iterator:
+        started = time.perf_counter()
+        items = list(generate(message))
+        durations.append(time.perf_counter() - started)
+        return iter(items)
+
+    return call
+
+
 def run_llm(
-    *, conn: psycopg.Connection, questions: Sequence[EvalQuestion], embed: Callable, pacer: Pacer
-) -> list[tuple[EvalQuestion, str, bool]]:
-    """用混合搜尋＋LLM 實際回答；回傳（題目, 回答, 是否正確）。"""
+    *,
+    conn: psycopg.Connection,
+    questions: Sequence[EvalQuestion],
+    embed: Callable,
+    pacer: Pacer,
+    check_seconds: list[float],
+) -> list[LlmResult]:
+    """用混合搜尋＋LLM 實際回答，線上的逐句檢查照常跑，再請評分者評回答的忠實度。"""
     settings = get_settings()
     generate = paced(build_generator(settings), pacer=pacer)
     # 題庫都是單輪問題，不會用到改寫
     rewrite = paced(build_rewriter(settings), pacer=pacer)
+    check = paced(timed(build_checker(settings), durations=check_seconds), pacer=pacer)
+    grade = paced(build_prompted(settings=settings, system=GRADER_SYSTEM_PROMPT), pacer=pacer)
 
-    def ask(question: EvalQuestion) -> list:
-        return list(
-            answer_question(
-                conn=conn,
-                question=question.question,
-                embed=embed,
-                generate=generate,
-                rewrite=rewrite,
-                rerank=keep_order,
-                role=EVALUATION_ROLE,
-                top_k=settings.retrieval_top_k,
-                min_score=settings.min_relevance_score,
-            )
+    def graded(
+        *, answer: str, hits: Sequence[Hit]
+    ) -> tuple[tuple[GradedClaim, ...] | None, str | None]:
+        output = grade(build_grader_message(answer=answer, hits=hits))
+        text = "".join(item for item in output if isinstance(item, str))
+        try:
+            return parse_graded_claims(text), None
+        except InvalidVerdictError as error:
+            print(f"評分失敗：{error}：{text[:200]}", file=sys.stderr)
+            return None, str(error)
+
+    def tamper_check(*, answer: str, hits: Sequence[Hit]) -> TamperResult | None:
+        tampered = tampered_answer(answer, sentences=answer_sentences(answer, count=len(hits)))
+        if tampered is None:
+            return None
+        sentences = answer_sentences(tampered.answer, count=len(hits))
+        output = check(build_check_message(sentences=sentences, hits=hits))
+        text = "".join(item for item in output if isinstance(item, str))
+        try:
+            report = parse_verdict(text, sentences=sentences)
+        except InvalidVerdictError as error:
+            print(f"竄改測試的檢查格式不對：{error}", file=sys.stderr)
+            return TamperResult(is_detected=None, false_flags=0)
+        flagged = {s.text for s in report.unsupported}
+        return TamperResult(
+            is_detected=tampered.sentence in flagged,
+            false_flags=len(flagged - {tampered.sentence}),
         )
 
-    def judge(question: EvalQuestion) -> tuple[EvalQuestion, str, bool]:
-        events = ask(question)
+    def run(question: EvalQuestion) -> LlmResult:
+        common = {
+            "conn": conn,
+            "question": question.question,
+            "embed": embed,
+            "rerank": keep_order,
+            "role": EVALUATION_ROLE,
+            "top_k": settings.retrieval_top_k,
+            "min_score": settings.min_relevance_score,
+        }
+        # 跟 answer_question 裡的檢索同一組參數，結果相同；另外取一次才知道交給模型的是哪些片段
+        hits = find_relevant_hits(**common)
+        events = list(answer_question(**common, generate=generate, rewrite=rewrite, check=check))
         answer = "".join(e.text for e in events if isinstance(e, AnswerDelta))
         citations = next(e.citations for e in events if isinstance(e, AnswerCitations))
         said_no_answer = NO_ANSWER in answer
-        if not question.is_answerable:
-            return question, answer, said_no_answer
-        cited_evidence = any(is_relevant(c.hit, question.evidence) for c in citations)
-        return question, answer, cited_evidence and not said_no_answer
+        check_result = next(
+            (e for e in events if isinstance(e, FaithfulnessChecked | FaithfulnessFailed)), None
+        )
+        # 拒答不評分；線上檢查有跑（不論成敗）就代表模型有作答
+        claims, grade_error = (
+            graded(answer=answer, hits=hits) if check_result is not None else (None, None)
+        )
+        tamper = (
+            tamper_check(answer=answer, hits=hits)
+            if isinstance(check_result, FaithfulnessChecked)
+            else None
+        )
+        is_correct = (
+            said_no_answer
+            if not question.is_answerable
+            else any(is_relevant(c.hit, question.evidence) for c in citations)
+            and not said_no_answer
+        )
+        print(f"{question.id} 完成", file=sys.stderr)
+        return LlmResult(
+            question=question,
+            answer=answer,
+            is_correct=is_correct,
+            evidence_in_context=any(is_relevant(hit, question.evidence) for hit in hits),
+            check=check_result,
+            claims=claims,
+            grade_error=grade_error,
+            tamper=tamper,
+        )
 
-    return [judge(q) for q in questions]
+    # 重試完仍失敗（多半是當天的免費額度用完）就停下來，把跑完的部分寫出去，報告裡會寫明題數
+    results: list[LlmResult] = []
+    for question in questions:
+        try:
+            results.append(run(question))
+        except LlmError as error:
+            print(f"{question.id} 重試後仍失敗，停在這裡：{error}", file=sys.stderr)
+            break
+    return results
 
 
-def llm_section(results: list[tuple[EvalQuestion, str, bool]], *, model: str) -> str:
+def _flagged(result: LlmResult) -> int | None:
+    """線上檢查標成沒依據的句數；沒檢查或檢查失敗是 None。"""
+    match result.check:
+        case FaithfulnessChecked(report=report):
+            return len(report.unsupported)
+        case _:
+            return None
+
+
+def _unsupported_claims(result: LlmResult) -> int | None:
+    return None if result.claims is None else sum(not c.is_supported for c in result.claims)
+
+
+def llm_section(results: Sequence[LlmResult], *, model: str, check_seconds: Sequence[float]) -> str:
+    categories = list(dict.fromkeys(r.question.category for r in results))
+
     def rate(category: str) -> str:
-        subset = [ok for q, _, ok in results if q.category == category]
+        subset = [r.is_correct for r in results if r.question.category == category]
         return f"| {category} | {sum(subset)}/{len(subset)} |"
 
-    details = "\n".join(
-        f"| {q.id} | {'✅' if ok else '❌'} | {answer.strip().replace(chr(10), ' ')[:80]} |"
-        for q, answer, ok in results
-    )
+    def grade_row(label: str, subset: Sequence[LlmResult]) -> str:
+        answered = [r for r in subset if r.check is not None]
+        graded = [r for r in answered if r.claims is not None]
+        claims = [c for r in graded for c in r.claims]
+        score = faithfulness_score(claims)
+        with_unsupported = sum(_unsupported_claims(r) > 0 for r in graded)
+        return (
+            f"| {label} | {len(answered)} | {len(graded)} | {len(claims)} | "
+            f"{'—' if score is None else percent(score)} | {with_unsupported} |"
+        )
+
+    checked = [r for r in results if isinstance(r.check, FaithfulnessChecked)]
+    failed = [r for r in results if isinstance(r.check, FaithfulnessFailed)]
+    sentences = sum(len(r.check.report.sentences) for r in checked)
+    flagged_sentences = sum(_flagged(r) for r in checked)
+    usages = [r.check.usage for r in checked]
+    known_inputs = [u.input_tokens for u in usages if u.input_tokens is not None]
+    known_outputs = [u.output_tokens for u in usages if u.output_tokens is not None]
+
+    # 回答層級：線上檢查有沒有標記 × 評分者有沒有找到沒依據的陳述
+    both = [r for r in checked if r.claims is not None]
+
+    def agree(*, flagged: bool, grader: bool) -> int:
+        return sum(
+            (_flagged(r) > 0) == flagged and (_unsupported_claims(r) > 0) == grader for r in both
+        )
+
+    missed = [r for r in results if r.question.is_answerable and not r.evidence_in_context]
+    attempted = [r.tamper for r in results if r.tamper is not None]
+    tampers = [t for t in attempted if t.is_detected is not None]
+    detected = sum(t.is_detected for t in tampers)
+
+    def miss_row(r: LlmResult) -> str:
+        refused = NO_ANSWER in r.answer
+        flagged = _flagged(r)
+        unsupported = _unsupported_claims(r)
+        return (
+            f"| {r.question.id} | {r.question.question} | {'拒答' if refused else '作答'} | "
+            f"{'—' if flagged is None else flagged} | "
+            f"{'—' if unsupported is None else unsupported} | "
+            f"{r.answer.strip().replace(chr(10), ' ')[:80]} |"
+        )
+
+    def detail(r: LlmResult) -> str:
+        check = (
+            "—"
+            if r.check is None
+            else "失敗"
+            if isinstance(r.check, FaithfulnessFailed)
+            else f"{_flagged(r)}/{len(r.check.report.sentences)}"
+        )
+        grade = (
+            "—"
+            if r.check is None
+            else "失敗"
+            if r.claims is None
+            else f"{sum(c.is_supported for c in r.claims)}/{len(r.claims)}"
+        )
+        return (
+            f"| {r.question.id} | {'✅' if r.is_correct else '❌'} | {check} | {grade} | "
+            f"{r.answer.strip().replace(chr(10), ' ')[:80]} |"
+        )
+
+    def average(values: Sequence[int]) -> str:
+        return f"{mean(values):.0f}" if values else "—"
+
     return "\n".join(
         [
             f"## 端到端回答（混合搜尋＋{model}）",
@@ -404,11 +604,85 @@ def llm_section(results: list[tuple[EvalQuestion, str, bool]], *, model: str) ->
             "",
             "| 類別 | 正確 |",
             "|---|---:|",
-            *(rate(category) for category in dict.fromkeys(q.category for q, _, _ in results)),
+            *(rate(category) for category in categories),
             "",
-            "| 題號 | 結果 | 回答（前 80 字） |",
-            "|---|---|---|",
-            details,
+            "## 回答忠實度（LLM 評分者）",
+            "",
+            "評分者看交給回答模型的全部片段與回答，把回答拆成事實陳述，"
+            "逐一判定 supported／unsupported"
+            "（prompt 是 `domain/evaluation.py` 的 `GRADER_SYSTEM_PROMPT`）。拒答不評分。"
+            f"評分者與回答模型都是 `{model}`。",
+            "",
+            "| 類別 | 有作答 | 評分成功 | 陳述數 | 有依據的陳述 | 有任何無依據陳述的回答 |",
+            "|---|---:|---:|---:|---:|---:|",
+            grade_row("全部", results),
+            *(grade_row(c, [r for r in results if r.question.category == c]) for c in categories),
+            "",
+            "## 線上逐句檢查",
+            "",
+            "回答送完後，`/ask` 會再呼叫一次 LLM，檢查每句是否被它引用的片段支持"
+            "（`domain/faithfulness.py` 的 `FAITHFULNESS_SYSTEM_PROMPT`）。",
+            "",
+            "| 項目 | 數字 |",
+            "|---|---:|",
+            f"| 檢查的回答 | {len(checked) + len(failed)} |",
+            f"| 檢查失敗（LLM 錯誤或格式不對） | {len(failed)} |",
+            f"| 檢查的句子 | {sentences} |",
+            f"| 標成沒有依據的句子 | {flagged_sentences} |",
+            f"| 有標記的回答 | {sum(_flagged(r) > 0 for r in checked)} |",
+            "| 每次檢查的耗時（秒，平均／最慢） | "
+            + (f"{mean(check_seconds):.1f}／{max(check_seconds):.1f}" if check_seconds else "—")
+            + " |",
+            "| 每次檢查的 token（輸入／輸出，平均） | "
+            f"{average(known_inputs)}／{average(known_outputs)} |",
+            "",
+            "跟評分者比（回答層級，兩邊都有結果的回答）：",
+            "",
+            "| | 評分者：有無依據的陳述 | 評分者：全部有依據 |",
+            "|---|---:|---:|",
+            f"| 線上檢查：有標記 | {agree(flagged=True, grader=True)} | "
+            f"{agree(flagged=True, grader=False)} |",
+            f"| 線上檢查：沒標記 | {agree(flagged=False, grader=True)} | "
+            f"{agree(flagged=False, grader=False)} |",
+            "",
+            "## 竄改測試：檢查抓不抓得到講錯的數字",
+            "",
+            "題庫的自然回答幾乎都忠實，只看它們量不出檢查的偵測率。所以對每個檢查過的回答，"
+            f"把第一個有引用、含數字的句子裡的第一個數字加 {TAMPER_OFFSET}（例如 500 → 507），"
+            "其他不動，再交給線上檢查一次（`domain/evaluation.py` 的 `tampered_answer`）。",
+            "",
+            "| 項目 | 數字 |",
+            "|---|---:|",
+            f"| 竄改的回答 | {len(attempted)} |",
+            f"| 檢查的輸出格式不對（不計入下面兩列） | {len(attempted) - len(tampers)} |",
+            f"| 被改的那一句被標出來 | {detected}/{len(tampers)}"
+            + (f"（{percent(detected / len(tampers))}）" if tampers else "")
+            + " |",
+            "| 同時把沒改的句子標成沒依據（誤報）的回答 | "
+            f"{sum(t.false_flags > 0 for t in tampers)} |",
+            "",
+            "## 檢索沒撈到答案切塊的題目",
+            "",
+            "可回答題裡，答案切塊沒有進到 prompt 的題目。這時正確的行為是拒答。",
+            "",
+            *(
+                [
+                    "| 題號 | 問題 | 模型 | 線上檢查標記的句數 | 評分者：無依據陳述 "
+                    "| 回答（前 80 字） |",
+                    "|---|---|---|---:|---:|---|",
+                    *(miss_row(r) for r in missed),
+                ]
+                if missed
+                else ["沒有這樣的題目。"]
+            ),
+            "",
+            "## 每一題",
+            "",
+            "線上檢查：標記句數／句數；評分：有依據的陳述／陳述數。",
+            "",
+            "| 題號 | 結果 | 線上檢查 | 評分 | 回答（前 80 字） |",
+            "|---|---|---:|---:|---|",
+            *(detail(r) for r in results),
         ]
     )
 
@@ -601,8 +875,13 @@ def main() -> None:
             return
 
         if args.llm:
+            check_seconds: list[float] = []
             llm_results = run_llm(
-                conn=conn, questions=questions, embed=lambda t: embed(texts=t), pacer=pacer
+                conn=conn,
+                questions=questions,
+                embed=lambda t: embed(texts=t),
+                pacer=pacer,
+                check_seconds=check_seconds,
             )
             write_report(
                 path=LLM_RESULTS_FILE,
@@ -611,9 +890,12 @@ def main() -> None:
                     "",
                     "由 `scripts/evaluate.py --llm` 產生。"
                     f"題庫 `eval/questions.toml` 共 {len(questions)} 題，"
+                    f"這次跑完 {len(llm_results)} 題；"
                     f"文件 {len(corpus)} 份、{chunk_count} 個切塊，沒有開重排序。",
                     "",
-                    llm_section(llm_results, model=model_name(settings)),
+                    llm_section(
+                        llm_results, model=model_name(settings), check_seconds=check_seconds
+                    ),
                     "",
                 ],
             )

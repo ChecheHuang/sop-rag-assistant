@@ -267,6 +267,34 @@ textarea:focus-visible,
   color: var(--muted);
 }
 
+/* 忠實度檢查認為沒有依據的句子：淡色加虛線底線，滑過顯示原因。
+   用次要文字色而不是 opacity，對比才維持在 WCAG AA */
+.unsupported {
+  color: var(--muted);
+  text-decoration: underline dotted var(--danger);
+  text-underline-offset: 3px;
+  cursor: help;
+}
+
+.faithfulness {
+  margin: 10px 0 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.faithfulness.flagged {
+  color: var(--danger);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .steps {
   list-style: none;
   margin: 0 0 12px;

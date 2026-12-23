@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { describeFaithfulness } from '../lib/faithfulness'
 import { describeStep } from '../lib/steps'
 import type { Citation, Mode, Turn } from '../types'
 import { AnswerText } from './AnswerText'
@@ -106,6 +107,9 @@ export function ChatPanel({
                   citations={turn.citations}
                   selected={selected?.turnId === turn.id ? selected.number : null}
                   onSelect={(citation) => onSelect(turn.id, citation)}
+                  unsupported={
+                    turn.faithfulness?.state === 'checked' ? turn.faithfulness.unsupported.map((s) => s.text) : []
+                  }
                 />
               )}
               {turn.steps.map(
@@ -122,6 +126,16 @@ export function ChatPanel({
                   ),
               )}
               {turn.error && <p className="error">{turn.error}</p>}
+              {turn.faithfulness && (
+                <p
+                  className={`faithfulness ${turn.faithfulness.state}${
+                    turn.faithfulness.state === 'checked' && turn.faithfulness.unsupported.length > 0 ? ' flagged' : ''
+                  }`}
+                  role="status"
+                >
+                  {describeFaithfulness(turn.faithfulness)}
+                </p>
+              )}
               {turn.citations.length > 0 && (
                 <ol className="sources">
                   {turn.citations.map((c) => (
