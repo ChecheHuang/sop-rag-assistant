@@ -48,5 +48,6 @@ npm run build && npm run lint
 - 兩個以上參數一律用具名參數（Python 用 keyword-only，`def f(*, a, b)`）。
 - 只在複雜邏輯加註解，註解寫「為什麼」，用正體中文；README 也用正體中文。
 - `samples/` 只放自己寫的虛構文件，不放任何真實公司的資料。
+- `library/` 放讀書筆記：只放用自己的話改寫的重點，不放書的原文。它跟 `samples/` 一起是預設資料（`python -m sop_rag.seed`，資料庫沒有文件時才匯入）。`eval/results.md` 的數字是只有 `samples/` 時量的，重跑 `evaluate.py` 前先把 `library/` 的文件從資料庫刪掉，否則無答案題的門檻數字會不同。
 - API key 放 `.env`，建立專案時就把 `.env` 加進 `.gitignore`，不要 commit。
 - commit 一律用 GitHub noreply 信箱，不寫公司名稱或品牌。

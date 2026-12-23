@@ -24,7 +24,7 @@ cp backend/.env.example backend/.env    # 填入 ANTHROPIC_API_KEY；或設 LLM_
 docker compose up -d --build
 ```
 
-打開 <http://localhost:3000>，上傳 `samples/` 裡的範例文件後就能提問，例如「不良品要在多久內移到隔離區？」「PN-2002-B 的檢驗標準是什麼？」。
+打開 <http://localhost:3000>。第一次啟動會自動匯入預設資料（`samples/` 的虛構工廠 SOP 與 `library/` 的讀書筆記），不用上傳就能提問，例如「不良品要在多久內移到隔離區？」「PN-2002-B 的檢驗標準是什麼？」。
 
 > 第一次啟動會下載 bge-m3 模型（約 2GB）到 Docker volume，需要幾分鐘；`docker compose logs -f backend` 可以看進度。之後啟動會直接使用快取。
 
@@ -119,6 +119,8 @@ claude mcp add sop-rag -- uv run python -m sop_rag.mcp_server    # 接到 Claude
 - 範例文件只有 27 個切塊，所以兩種策略的 Recall@3、Recall@5 都是 100%；差異在答案排得多前面。答案排越前面，越不容易被不相關的片段干擾。
 - 門檻的限制：實測相關問題的最高相似度是 0.56～0.76，無關問題是 0.44～0.62，**兩者重疊**。所以門檻只用來擋明顯無關的問題（如「今天天氣如何」），其餘交給 prompt 規則讓 LLM 回「找不到」。
 
+> 這一節的數字是資料庫裡**只有 `samples/`** 時量的。`library/` 的讀書筆記也匯入之後實測：Recall 與 MRR 不變，但無答案題被相似度門檻直接擋下的比例會下降（純向量 25% → 12.5%、混合 12.5% → 0%），因為文件變多、比較容易有片段超過門檻，這些題改由 prompt 讓模型回答找不到。要重現下表，請在只有 `samples/` 的資料庫跑評估（腳本偵測到其他文件會提醒）。
+
 ### 端到端回答
 
 `scripts/evaluate.py --llm` 讓 LLM 實際回答每一題：可回答題要「有回答、且引用到答案切塊」才算對，無答案題要回「文件中沒有相關資訊」才算對。以混合搜尋＋`gemini-3.5-flash-lite` 實測：
@@ -167,6 +169,7 @@ docker compose up -d --wait db          # 只啟動資料庫
 cd backend
 uv sync
 uv run pytest                           # -m "not db" 跳過要資料庫的、-m "not model" 跳過要載入 bge-m3 的
+uv run python -m sop_rag.seed           # 資料庫沒有文件時匯入預設資料（SEED_DIRS）
 uv run uvicorn sop_rag.api.main:app --reload --port 8080
 uv run python scripts/evaluate.py       # 評估檢索品質
 uv run python scripts/evaluate_agent.py # 評估助理模式的工具選擇（需要 API 金鑰）
@@ -190,7 +193,7 @@ API 文件：後端啟動後打開 <http://localhost:8080/docs>。
 | `POST /ask` | `{"question": "..."}`，回傳 SSE：`delta`（回答文字）→ `citations`（引用）；失敗時 `error` |
 | `POST /agent` | 助理模式，請求格式相同；SSE 多一種 `tool` 事件（每呼叫完一個工具送一次：工具名稱、引數、結果摘要、是否失敗） |
 
-設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
+設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
 
 ## 專案結構
 
@@ -210,6 +213,7 @@ frontend/         React＋Vite＋TypeScript
 db/init.sql       資料表、索引，以及虛構的機台與維修單範例資料
 eval/             評估題庫與結果
 samples/          虛構的工廠 SOP 範例
+library/          讀書筆記（用自己的話改寫的重點整理，不是書的原文），跟 samples/ 一起當預設資料
 ```
 
 ## 限制

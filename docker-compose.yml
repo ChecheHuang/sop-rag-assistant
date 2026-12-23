@@ -24,8 +24,11 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql://sop_rag:sop_rag@db:5432/sop_rag
+      SEED_DIRS: /seed/samples,/seed/library
     volumes:
       - hf-cache:/root/.cache/huggingface
+      - ./samples:/seed/samples:ro
+      - ./library:/seed/library:ro
     depends_on:
       db:
         condition: service_healthy

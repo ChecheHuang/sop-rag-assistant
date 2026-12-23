@@ -7,4 +7,6 @@ from huggingface_hub import snapshot_download
 from sop_rag.config import get_settings
 snapshot_download(get_settings().embedding_model)
 "
+# 資料庫還沒有文件時匯入預設資料（samples/ 與 library/，由 compose 掛進來）
+python -m sop_rag.seed
 exec uvicorn sop_rag.api.main:app --host 0.0.0.0 --port 8080

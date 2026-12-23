@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     # 無關問題 0.44～0.62，兩者重疊，門檻只能濾掉明顯無關的；其餘靠 prompt 要求模型回「找不到」
     min_relevance_score: float = 0.50
 
+    # 預設資料的資料夾，逗號分隔；空的代表不匯入
+    seed_dirs: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:
