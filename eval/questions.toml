@@ -1,0 +1,225 @@
+# 檢索品質評估題庫：題目都出自 samples/ 的虛構文件。
+# evidence 是「答案所在的切塊」：來自 file、而且內容包含 text 的切塊算命中；列多個時命中任一個即可。
+# 用文字而不是切塊 id 標記，重新匯入文件、id 改變也不用改題庫。
+#
+# category：
+#   一般     一般敘述性問題，不含代碼
+#   專有名詞 問題裡有料號、量具編號、表單代碼、機台編號、材質代號
+#   無答案   文件裡沒有答案，應該回「文件中沒有相關資訊」
+
+# ── 一般 ──────────────────────────────────────────
+
+[[questions]]
+id = "g01"
+category = "一般"
+question = "發現不良品後，多久內要移到隔離區？"
+evidence = [{ file = "不良品處理流程.docx", text = "1 小時內移至紅色隔離區" }]
+
+[[questions]]
+id = "g02"
+category = "一般"
+question = "不良品判定的結果有哪幾種？"
+evidence = [{ file = "不良品處理流程.docx", text = "判定結果分為重工、特採、報廢三種" }]
+
+[[questions]]
+id = "g03"
+category = "一般"
+question = "報廢金額超過多少需要廠長核准？"
+evidence = [{ file = "不良品處理流程.docx", text = "須經廠長核准" }]
+
+[[questions]]
+id = "g04"
+category = "一般"
+question = "重工完成後要怎麼樣才能放行？"
+evidence = [{ file = "不良品處理流程.docx", text = "全檢合格才可放行" }]
+
+[[questions]]
+id = "g05"
+category = "一般"
+question = "新人報到當天要帶哪些東西？"
+evidence = [{ file = "新人到職須知.md", text = "攜帶身分證正本" }]
+
+[[questions]]
+id = "g06"
+category = "一般"
+question = "識別證弄丟了怎麼辦？"
+evidence = [{ file = "新人到職須知.md", text = "識別證遺失" }]
+
+[[questions]]
+id = "g07"
+category = "一般"
+question = "聽到警報聲要怎麼疏散？"
+evidence = [{ file = "新人到職須知.md", text = "依地面綠色箭頭疏散" }]
+
+[[questions]]
+id = "g08"
+category = "一般"
+question = "到職多久才有特休？"
+evidence = [{ file = "新人到職須知.md", text = "到職滿六個月起享有特休三天" }]
+
+[[questions]]
+id = "g09"
+category = "一般"
+question = "生病要請假應該怎麼通知？"
+evidence = [{ file = "新人到職須知.md", text = "病假當天請於 9:00 前以電話告知主管" }]
+
+[[questions]]
+id = "g10"
+category = "一般"
+question = "每天開機前要檢查哪些項目？"
+evidence = [{ file = "設備保養SOP.pdf", text = "開機前確認油壓表" }]
+
+[[questions]]
+id = "g11"
+category = "一般"
+question = "設備出現異常時，操作員要做什麼？"
+evidence = [{ file = "設備保養SOP.pdf", text = "立即停機" }]
+
+[[questions]]
+id = "g12"
+category = "一般"
+question = "每季保養要做哪些事？"
+evidence = [{ file = "設備保養SOP.pdf", text = "全部機台更換液壓油濾心" }]
+
+[[questions]]
+id = "g13"
+category = "一般"
+question = "新人第一週要上哪些課？"
+evidence = [{ file = "新人到職須知.md", text = "工安基礎訓練" }]
+
+[[questions]]
+id = "g14"
+category = "一般"
+question = "在生產區可以用手機拍照嗎？"
+evidence = [{ file = "新人到職須知.md", text = "禁止使用手機拍照" }]
+
+# ── 專有名詞 ──────────────────────────────────────
+
+[[questions]]
+id = "p01"
+category = "專有名詞"
+question = "PN-2002-B 的允收標準是什麼？"
+evidence = [{ file = "料號與檢驗標準對照表.xlsx", text = "料號：PN-2002-B" }]
+
+[[questions]]
+id = "p02"
+category = "專有名詞"
+question = "PN-3021-A 要檢驗什麼項目？"
+evidence = [{ file = "料號與檢驗標準對照表.xlsx", text = "料號：PN-3021-A" }]
+
+[[questions]]
+id = "p03"
+category = "專有名詞"
+question = "PN-4002-A 的鹽霧測試標準是多少？"
+evidence = [{ file = "料號與檢驗標準對照表.xlsx", text = "料號：PN-4002-A" }]
+
+[[questions]]
+id = "p04"
+category = "專有名詞"
+question = "PN-6003-A 的抗壓要求？"
+evidence = [{ file = "料號與檢驗標準對照表.xlsx", text = "料號：PN-6003-A" }]
+
+[[questions]]
+id = "p05"
+category = "專有名詞"
+question = "GA-041 多久要校正一次？"
+evidence = [{ file = "料號與檢驗標準對照表.xlsx", text = "量具編號：GA-041" }]
+
+[[questions]]
+id = "p06"
+category = "專有名詞"
+question = "GA-021 是什麼量具？"
+evidence = [{ file = "料號與檢驗標準對照表.xlsx", text = "量具編號：GA-021" }]
+
+[[questions]]
+id = "p07"
+category = "專有名詞"
+question = "QF-21 是什麼表單？"
+evidence = [
+  { file = "不良品處理流程.docx", text = "報廢申請單（QF-21）" },
+  { file = "不良品處理流程.docx", text = "QF-21 | 報廢申請單" },
+]
+
+[[questions]]
+id = "p08"
+category = "專有名詞"
+question = "QF-15 要保存幾年？"
+evidence = [{ file = "不良品處理流程.docx", text = "QF-15 | MRB 判定單 | 品保課 | 3 年" }]
+
+[[questions]]
+id = "p09"
+category = "專有名詞"
+question = "HR-03 是什麼文件？"
+evidence = [{ file = "新人到職須知.md", text = "保密切結書（HR-03）" }]
+
+[[questions]]
+id = "p10"
+category = "專有名詞"
+question = "INJ-B05 每個月要保養哪些項目？"
+evidence = [{ file = "設備保養SOP.pdf", text = "INJ-B05 每月保養" }]
+
+[[questions]]
+id = "p11"
+category = "專有名詞"
+question = "PRS-C12 的離合器間隙標準是多少？"
+evidence = [{ file = "設備保養SOP.pdf", text = "PRS-C12 每月保養" }]
+
+[[questions]]
+id = "p12"
+category = "專有名詞"
+question = "什麼情況要填 MF-11？"
+evidence = [{ file = "設備保養SOP.pdf", text = "設備維修單（MF-11）" }]
+
+[[questions]]
+id = "p13"
+category = "專有名詞"
+question = "CNC-A01 每週要保養什麼？"
+evidence = [{ file = "設備保養SOP.pdf", text = "CNC-A01、CNC-A02 每週保養" }]
+
+[[questions]]
+id = "p14"
+category = "專有名詞"
+question = "材質是 SUS301 的是哪個料號？"
+evidence = [{ file = "料號與檢驗標準對照表.xlsx", text = "材質：SUS301" }]
+
+# ── 無答案 ────────────────────────────────────────
+
+[[questions]]
+id = "n01"
+category = "無答案"
+question = "員工餐廳幾點開？"
+
+[[questions]]
+id = "n02"
+category = "無答案"
+question = "年終獎金怎麼計算？"
+
+[[questions]]
+id = "n03"
+category = "無答案"
+question = "PN-9999-Z 的檢驗標準是什麼？"
+
+[[questions]]
+id = "n04"
+category = "無答案"
+question = "育嬰假要怎麼申請？"
+
+[[questions]]
+id = "n05"
+category = "無答案"
+question = "GA-099 的校正週期是多久？"
+
+[[questions]]
+id = "n06"
+category = "無答案"
+question = "停車位怎麼申請？"
+
+[[questions]]
+id = "n07"
+category = "無答案"
+question = "出差旅費要怎麼報銷？"
+
+[[questions]]
+id = "n08"
+category = "無答案"
+question = "INJ-B05 的採購價格是多少？"

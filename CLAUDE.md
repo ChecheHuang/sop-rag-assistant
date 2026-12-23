@@ -1,0 +1,49 @@
+# sop-rag-assistant
+
+SOP 文件問答助理：上傳 PDF／Excel／Word／Markdown，以自然語言提問，Claude 回答並附引用來源。公開作品。
+
+**完整規格、技術選型理由與兩週里程碑見 `docs/spec.md`，開工前先讀。**
+
+## 技術
+
+- 後端：Python 3.12、uv、FastAPI、pytest
+- 資料庫：PostgreSQL＋pgvector（向量）＋pg_trgm（關鍵字），Docker Compose 啟動
+- Embedding：本機 bge-m3（sentence-transformers），維度 1024
+- LLM：Claude，預設 `claude-haiku-5-5`，可用環境變數切換成 `claude-sonnet-5-5`；`LLM_PROVIDER=gemini` 改用 Gemini（`adapters/gemini.py`，預設 `gemini-3.5-flash-lite`）
+- 前端：React＋Vite＋TypeScript
+
+## 指令
+
+```bash
+docker compose up -d --wait db          # 啟動 PostgreSQL（pgvector＋pg_trgm），第一次會跑 db/init.sql 建表
+docker compose down -v                  # 連同資料刪掉；改了 db/init.sql 後要這樣重建（也會刪掉 bge-m3 快取 volume）
+docker compose up -d --build            # 全套：db＋backend＋frontend，http://localhost:3000
+
+cd backend
+uv sync                                 # 安裝相依套件（Python 3.12 由 uv 自動下載）
+uv run pytest                           # 全部測試；-m "not db" 跳過要資料庫的、-m "not model" 跳過要載入 bge-m3 的
+uv run ruff format . && uv run ruff check .
+uv run uvicorn sop_rag.api.main:app --reload --port 8080   # 這台 Windows 的 8000 埠被系統保留，改用 8080
+uv run python scripts/make_samples.py   # 重新產生 samples/ 的虛構 PDF／Word／Excel（Markdown 是手寫的）
+uv run python scripts/evaluate.py       # 評估檢索品質（純向量 vs 混合），寫入 eval/results.md；--llm 另外用 Claude 實際回答
+
+cd frontend
+npm install
+npm run dev                             # http://localhost:5173，/api 代理到後端 8080
+npm test                                # vitest（lib/ 的純函式）
+npm run build && npm run lint
+```
+
+- 第一次載入 bge-m3 會下載約 2GB 到 `~/.cache/huggingface`；API 第一次上傳文件時才載入模型，會多等幾秒。
+- 不要用 Windows 的 curl 測中文檔名上傳：它用 Big5 送檔名，存進資料庫會變亂碼（伺服器沒問題，瀏覽器送 UTF-8）。改用 `httpx` 或 Swagger UI（`/docs`）。
+
+## 寫程式的規則
+
+- 核心邏輯（`backend/src/sop_rag/domain/`）全部是純函式，不碰 I/O；資料庫、模型、Claude API 都放在 `adapters/`，由 `services/` 編排。
+- 測試以 `domain/` 與 `parsers/` 的純函式為主，不需要 mock。
+- 前端：不能用 React 狀態的純邏輯放 `frontend/src/lib/`（附 vitest 測試）；呼叫後端集中在 `src/api.ts`。
+- 兩個以上參數一律用具名參數（Python 用 keyword-only，`def f(*, a, b)`）。
+- 只在複雜邏輯加註解，註解寫「為什麼」，用正體中文；README 也用正體中文。
+- `samples/` 只放自己寫的虛構文件，不放任何真實公司的資料。
+- API key 放 `.env`，建立專案時就把 `.env` 加進 `.gitignore`，不要 commit。
+- commit 一律用 GitHub noreply 信箱，不寫公司名稱或品牌。

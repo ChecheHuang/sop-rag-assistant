@@ -1,0 +1,32 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # 預設值對應 docker-compose.yml 的本機開發資料庫。寫 127.0.0.1 不寫 localhost：
+    # Windows 會先試 IPv6 的 ::1，Docker 沒接 IPv6 時每次連線要等約 20 秒逾時才改走 IPv4
+    database_url: str = "postgresql://sop_rag:sop_rag@127.0.0.1:5432/sop_rag"
+    embedding_model: str = "BAAI/bge-m3"
+    max_upload_bytes: int = 20 * 1024 * 1024
+
+    # 回答問題用哪家 LLM；gemini 有免費額度，方便沒有 Claude 金鑰時試用
+    llm_provider: Literal["claude", "gemini"] = "claude"
+    # None 時由 Anthropic SDK 自己找 ANTHROPIC_API_KEY 環境變數
+    anthropic_api_key: str | None = None
+    # 預設 Haiku（便宜、快）；要更好的回答品質改成 claude-sonnet-5-5
+    llm_model: str = "claude-haiku-5-5"
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+    retrieval_top_k: int = 6
+    # 低於這個 cosine 相似度的切塊視為不相關。實測範例文件：相關問題最高分 0.56～0.76，
+    # 無關問題 0.44～0.62，兩者重疊，門檻只能濾掉明顯無關的；其餘靠 prompt 要求模型回「找不到」
+    min_relevance_score: float = 0.50
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

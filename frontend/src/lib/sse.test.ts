@@ -1,0 +1,31 @@
+import { describe, expect, it } from 'vitest'
+import { parseSseBuffer, toAnswerEvent } from './sse'
+
+describe('parseSseBuffer', () => {
+  it('切出完整事件，未完成的部分留到下一次', () => {
+    const { events, rest } = parseSseBuffer(
+      'event: delta\ndata: {"text": "每 500"}\n\nevent: delta\ndata: {"te',
+    )
+
+    expect(events).toEqual([{ event: 'delta', data: '{"text": "每 500"}' }])
+    expect(rest).toBe('event: delta\ndata: {"te')
+  })
+
+  it('接受 CRLF 換行', () => {
+    const { events, rest } = parseSseBuffer('event: citations\r\ndata: []\r\n\r\n')
+
+    expect(events).toEqual([{ event: 'citations', data: '[]' }])
+    expect(rest).toBe('')
+  })
+})
+
+describe('toAnswerEvent', () => {
+  it('依事件名稱轉成對應的型別', () => {
+    expect(toAnswerEvent({ event: 'delta', data: '{"text": "嗨"}' })).toEqual({ type: 'delta', text: '嗨' })
+    expect(toAnswerEvent({ event: 'error', data: '{"message": "壞了"}' })).toEqual({
+      type: 'error',
+      message: '壞了',
+    })
+    expect(toAnswerEvent({ event: 'ping', data: '{}' })).toBeNull()
+  })
+})
