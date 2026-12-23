@@ -15,7 +15,8 @@ export const can = (user: User, permission: string): boolean => user.permissions
 
 /** 上傳時可以選的可見範圍；roles 是送給後端的 allowed_roles，後端會自動加上文件管理員 */
 export const AUDIENCES: { label: string; roles: string[] }[] = [
-  { label: '所有登入者', roles: [] },
+  // 後端對「沒指定」的處理：新文件所有登入者可看，改版沿用舊版的對象（不會把限閱文件變公開）
+  { label: '不限定（改版沿用原對象）', roles: [] },
   { label: '設備工程師與文件管理員', roles: ['engineer'] },
   { label: '只有文件管理員', roles: ['admin'] },
 ]

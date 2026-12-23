@@ -155,3 +155,22 @@ def test_upload_over_size_limit_is_rejected_with_413(client, monkeypatch):
     response = upload(client, filename=PREFIX + "太大.md", data=b"x" * 11)
 
     assert response.status_code == 413
+
+
+def test_reupload_without_audience_keeps_the_restriction(client, staff, headers_for):
+    """改版時忘了再選一次限閱對象，限閱文件不能因此變成所有人可看。"""
+
+    def upload(data):
+        return client.post(
+            "/documents", files={"file": (PREFIX + "限定.md", "新版內容".encode())}, data=data
+        ).json()
+
+    upload({"allowed_roles": ["engineer"]})
+
+    assert upload({})["allowed_roles"] == ["engineer", "admin"]
+    visible_to_staff = {
+        d["filename"] for d in client.get("/documents", headers=headers_for(staff)).json()
+    }
+    assert PREFIX + "限定.md" not in visible_to_staff
+    # 明確指定時照指定的改
+    assert upload({"allowed_roles": ["admin"]})["allowed_roles"] == ["admin"]

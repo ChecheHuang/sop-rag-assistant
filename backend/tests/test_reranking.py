@@ -3,7 +3,8 @@
 from sop_rag.adapters import reranker
 from sop_rag.config import Settings
 from sop_rag.domain.retrieval import Hit
-from sop_rag.services.retrieval import build_reranker, keep_order
+from sop_rag.services import retrieval
+from sop_rag.services.retrieval import build_reranker, find_relevant_hits, keep_order
 
 
 def hit(chunk_id, content):
@@ -36,3 +37,26 @@ def test_with_a_model_hits_are_reordered_by_its_scores(monkeypatch):
 
     assert [h.chunk_id for h in reranked] == [2, 1, 3]
     assert calls == [("假模型", "潤滑油多久換？", [h.content for h in HITS])]
+
+
+def test_irrelevant_candidates_are_dropped_before_reranking_takes_the_top_k(monkeypatch):
+    """重排序把不相關的切塊排到前面時，它不該佔掉名額之後才被門檻丟掉。"""
+    scored = lambda chunk_id, score: Hit(  # noqa: E731
+        chunk_id=chunk_id, document_id=1, filename="a.md", content="", source={}, score=score
+    )
+    monkeypatch.setattr(
+        retrieval, "retrieve_hybrid", lambda **_: [scored(1, 0.9), scored(2, 0.3), scored(3, 0.8)]
+    )
+    below_threshold_first = lambda *, question, hits: sorted(hits, key=lambda h: h.score)  # noqa: E731
+
+    hits = find_relevant_hits(
+        conn=None,
+        question="問題",
+        embed=lambda texts: [[0.0]],
+        rerank=below_threshold_first,
+        role="staff",
+        top_k=2,
+        min_score=0.5,
+    )
+
+    assert [h.chunk_id for h in hits] == [3, 1]

@@ -21,7 +21,9 @@ def fake_ollama():
             self.send_response(state["status"])
             self.end_headers()
             for line in state["lines"]:
-                self.wfile.write(json.dumps(line).encode() + b"\n")
+                # bytes 原樣送出，用來模擬被截斷的一行
+                raw = line if isinstance(line, bytes) else json.dumps(line).encode()
+                self.wfile.write(raw + b"\n")
 
         def log_message(self, *args):
             pass
@@ -176,3 +178,41 @@ def test_error_line_in_stream_is_raised(fake_ollama):
                 base_url=fake_ollama["base_url"], model="m", system="", user_message="問題"
             )
         )
+
+
+def test_truncated_json_line_is_reported_as_llm_error(fake_ollama):
+    fake_ollama["lines"] = [{"message": {"content": "每"}}, b'{"message": {"content": "50']
+
+    with pytest.raises(LlmError, match="回應格式"):
+        list(
+            ollama.stream_answer(
+                base_url=fake_ollama["base_url"], model="m", system="", user_message="問題"
+            )
+        )
+
+
+def test_answer_cut_off_by_the_length_limit_is_an_error_not_a_normal_ending(fake_ollama):
+    fake_ollama["lines"] = [
+        {"message": {"content": "步驟一"}},
+        {"message": {"content": ""}, "done": True, "done_reason": "length"},
+    ]
+
+    with pytest.raises(LlmError, match="長度上限"):
+        list(
+            ollama.stream_answer(
+                base_url=fake_ollama["base_url"], model="m", system="", user_message="問題"
+            )
+        )
+
+
+def test_context_window_is_set_explicitly(fake_ollama):
+    fake_ollama["lines"] = [{"message": {"content": "好"}, "done": True}]
+
+    list(
+        ollama.stream_answer(
+            base_url=fake_ollama["base_url"], model="m", system="", user_message="問題"
+        )
+    )
+
+    # 不設的話 Ollama 用很小的預設值，超過的 prompt 會被默默截掉
+    assert fake_ollama["requests"][0]["options"]["num_ctx"] == ollama.CONTEXT_TOKENS

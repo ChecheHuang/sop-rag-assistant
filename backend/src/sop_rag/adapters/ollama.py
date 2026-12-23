@@ -4,6 +4,7 @@
 Ollama 的 /api/chat 是一行一個 JSON 的串流，標準函式庫就能處理，不必多裝一個 SDK。
 """
 
+import http.client
 import json
 from collections.abc import Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
@@ -17,6 +18,9 @@ HTTP_NOT_FOUND = 404
 READ_TIMEOUT_SECONDS = 300
 # 依片段回答要的是照文件講，不要發揮；溫度調低，同一題的工具選擇也比較穩定
 TEMPERATURE = 0.1
+# Ollama 預設的 context 很小（數千 token），超過的 prompt 會從前面默默截掉，系統提示就不見了；
+# 六個切塊加工具規格與幾輪工具結果會超過，所以明確指定。8GB 顯示卡跑 7B 模型還放得下
+CONTEXT_TOKENS = 8192
 
 
 def stream_answer(
@@ -135,7 +139,7 @@ def _chat(
         "model": model,
         "messages": list(messages),
         "stream": True,
-        "options": {"temperature": TEMPERATURE},
+        "options": {"temperature": TEMPERATURE, "num_ctx": CONTEXT_TOKENS},
         "tools": [
             {
                 "type": "function",
@@ -163,6 +167,9 @@ def _chat(
             chunk = json.loads(line)
             if "error" in chunk:
                 raise LlmError(f"Ollama 回報錯誤：{chunk['error']}")
+            if chunk.get("done_reason") == "length":
+                # 寫到一半被截斷的步驟看起來像完整的回答，不能當成正常結束
+                raise LlmError("Ollama 的回答超過長度上限被截斷，請把問題問得具體一點再試")
             yield chunk
 
 
@@ -177,6 +184,10 @@ def _translated_errors(*, base_url: str, model: str) -> Iterator[None]:
             ) from http_error
         detail = http_error.read().decode(errors="replace")[:200]
         raise LlmError(f"Ollama 錯誤（HTTP {http_error.code}）：{detail}") from http_error
+    except json.JSONDecodeError as format_error:
+        raise LlmError("Ollama 的回應格式不正確（可能中途斷線）") from format_error
+    except (http.client.HTTPException, ConnectionError) as dropped:
+        raise LlmError("Ollama 回應到一半斷線了") from dropped
     # URLError：連不上；TimeoutError：連上了但等不到輸出
     except (error.URLError, TimeoutError) as connection_error:
         raise LlmError(

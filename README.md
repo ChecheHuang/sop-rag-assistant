@@ -113,7 +113,7 @@ flowchart LR
 
 - **引數一律驗證**：機台編號格式、描述長度、優先度都在建立值的那一刻檢查，不合就把原因回給模型，不會進到資料庫。
 - **不存在的機台開不了單**：`work_orders.machine_id` 有外鍵，模型編出來的編號會被資料庫擋下，並回報現有機台清單。
-- **同一台機台不重複開單**：已有未結案的維修單時拒絕，並把那張單回給模型，讓它轉告使用者。
+- **同一台機台不重複開單**：已有未結案的維修單時拒絕，並把那張單回給模型，讓它轉告使用者。開單前先查是為了給出清楚的訊息；兩個人同時開同一台時兩邊都會查到「沒有」，所以資料庫另有一個唯一索引（只算未結案的單）保底。
 - **工具失敗照實回報**：結果標成 `is_error` 送回模型，畫面上的步驟也標紅，不會被說成已完成。
 - **工具結果當資料不當指令**：文件片段照樣跳脫，系統提示也規定忽略結果裡的指令。
 
@@ -150,7 +150,7 @@ claude mcp add sop-rag -- uv run python -m sop_rag.mcp_server    # 接到 Claude
 - 誰來決定呼叫：助理模式是這個專案自己的迴圈，MCP 是對方的 agent。
 - 開單直接成立，不先出草稿：對方的 agent 有自己的確認機制（Claude Code 執行工具前會先問使用者）。
 
-MCP 沒有登入畫面，一律以 `MCP_USERNAME`（預設 `engineer`）這個帳號的身分執行，能看哪些文件、能不能開單都照它的角色。
+MCP 沒有登入畫面，一律以 `MCP_USERNAME` 這個帳號的身分執行，能看哪些文件、能不能開單都照它的角色。預設是 `staff`（只能查公開文件與維修單）；要讓對方的 agent 開單或讀限閱文件，明確設成 `engineer`。
 
 ### 登入與權限
 
@@ -310,14 +310,17 @@ npm test
 
 API 文件：後端啟動後打開 <http://localhost:8080/docs>。
 
-`db/init.sql` 只在資料庫 volume 第一次建立時執行；拉到新版後少了 `machines`、`work_orders`、`ask_logs` 這些表的話，用 `docker compose down -v` 重建（會清掉已上傳的文件），或把 `db/init.sql` 裡缺的 `CREATE TABLE`、`CREATE INDEX` 手動執行一次。
+`db/init.sql` 只在資料庫 volume 第一次建立時執行；拉到新版後少了 `users`、`machines`、`work_orders`、`ask_logs` 這些表，或少了 `documents.allowed_roles`、`work_orders.created_by` 欄位、`work_orders_one_unresolved_per_machine` 索引的話，用 `docker compose down -v` 重建（會清掉已上傳的文件）；不想清資料就把 `db/init.sql` 裡缺的部分手動執行一次（欄位要自己改寫成 `ALTER TABLE ... ADD COLUMN`）。
 
 | 端點 | 說明 |
 |---|---|
-| `POST /documents` | 上傳文件（multipart），同檔名取代舊版；上限 20 MB |
+| `POST /auth/login` | `{"username", "password"}` 換 token；其餘端點都要帶 `Authorization: Bearer <token>` |
+| `GET /auth/me` | 目前登入者的帳號、姓名、角色與權限 |
+| `POST /documents` | 上傳文件（multipart），同檔名取代舊版；`allowed_roles` 限定可看的角色，沒給時新文件所有登入者可看、改版沿用舊版的對象；上限 20 MB。限文件管理員 |
 | `GET /documents` | 列出文件 |
 | `DELETE /documents/{id}` | 刪除文件與其切塊 |
 | `POST /ask` | `{"question": "..."}`，回傳 SSE：`delta`（回答文字）→ `citations`（引用）；失敗時 `error` |
+| `POST /work-orders` | 確認助理準備的草稿並開單，寫入前重新驗證一次。限有開單權限的角色 |
 | `POST /agent` | 助理模式，請求格式相同；SSE 多一種 `tool` 事件（每呼叫完一個工具送一次：工具名稱、引數、結果摘要、是否失敗） |
 | `GET /ask-logs` | 問答紀錄，新的在前；`page`、`page_size`（上限 100）。限文件管理員 |
 | `GET /ask-logs/summary` | 最近 `days` 天（預設 7，上限 90）的彙總。限文件管理員 |

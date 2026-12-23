@@ -32,15 +32,22 @@ def replace_document(
     embeddings: Sequence[Sequence[float]],
     allowed_roles: Sequence[str] | None,
 ) -> StoredDocument:
-    """同檔名的舊文件（連同切塊）刪掉再寫入新的；在同一個交易裡，失敗時舊資料不受影響。"""
+    """同檔名的舊文件（連同切塊）刪掉再寫入新的；在同一個交易裡，失敗時舊資料不受影響。
+
+    allowed_roles 是 None（沒指定）時沿用舊版的限閱對象：改版時忘了再選一次，
+    限閱文件不能因此變成所有人可看。要放寬成所有人可看，先刪除再上傳。
+    """
     if len(chunks) != len(embeddings):
         raise ValueError(f"切塊數 {len(chunks)} 與向量數 {len(embeddings)} 不一致")
     with conn.transaction():
-        conn.execute("DELETE FROM documents WHERE filename = %s", (filename,))
+        replaced = conn.execute(
+            "DELETE FROM documents WHERE filename = %s RETURNING allowed_roles", (filename,)
+        ).fetchone()
+        audience = allowed_roles if allowed_roles is not None or replaced is None else replaced[0]
         row = conn.execute(
             "INSERT INTO documents (filename, format, chunk_count, allowed_roles)"
             f" VALUES (%s, %s, %s, %s) RETURNING {COLUMNS}",
-            (filename, fmt, len(chunks), None if allowed_roles is None else list(allowed_roles)),
+            (filename, fmt, len(chunks), None if audience is None else list(audience)),
         ).fetchone()
         document = _stored(row)
         with conn.cursor() as cur:

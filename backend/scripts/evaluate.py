@@ -133,9 +133,10 @@ def evaluate_strategy(
         )
         seconds = time.perf_counter() - started
         top = ranked[0] if ranked else None
-        context = relevant_hits(
-            ranked[: settings.retrieval_top_k], min_score=settings.min_relevance_score
-        )
+        # 與 find_relevant_hits 相同：先過門檻再取前 top_k 名
+        context = relevant_hits(ranked, min_score=settings.min_relevance_score)[
+            : settings.retrieval_top_k
+        ]
         return QuestionResult(
             question=question,
             rank=first_relevant_rank(ranked, question.evidence),

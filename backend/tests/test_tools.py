@@ -1,5 +1,7 @@
 """助理工具的整合測試：真的資料庫、假的向量化。"""
 
+import threading
+
 import pytest
 
 from sop_rag.adapters import db, document_store, work_orders
@@ -8,10 +10,12 @@ from sop_rag.adapters.embedding import EMBEDDING_DIMENSIONS
 from sop_rag.config import get_settings
 from sop_rag.domain.aoi_reports import DefectCount, YieldRow
 from sop_rag.domain.tools import ToolCall
+from sop_rag.domain.work_orders import new_work_order
 from sop_rag.services.aoi_reports import AoiReports
 from sop_rag.services.ingestion import ingest_document
 from sop_rag.services.retrieval import keep_order
 from sop_rag.services.tools import build_executor, commit_order, draft_order
+from sop_rag.services.work_orders import WorkOrderRejectedError, open_work_order
 
 pytestmark = pytest.mark.db
 
@@ -313,3 +317,40 @@ def test_aoi_failure_becomes_an_error_result_and_is_logged(conn, engineer, caplo
 
     assert (result.content, result.is_error) == ("連不上 AOI 系統，請稍後再試", True)
     assert "AOI 報表查詢失敗" in caplog.text
+
+
+def test_database_refuses_a_second_unresolved_order_for_the_same_machine(conn):
+    """繞過「先查有沒有未結案」的檢查直接寫入：資料庫的唯一索引還是擋得住。"""
+    order = new_work_order(machine_id=FREE_MACHINE, description=PREFIX + "主軸過熱")
+    work_orders.create(conn=conn, order=order, created_by="engineer")
+
+    with pytest.raises(work_orders.UnresolvedOrderExistsError):
+        work_orders.create(conn=conn, order=order, created_by="engineer")
+
+    # 被擋下之後同一條連線還能用
+    assert len(work_orders.find_unresolved(conn=conn, machine_id=FREE_MACHINE)) == 1
+
+
+def test_two_people_opening_an_order_for_the_same_machine_at_once_get_only_one(conn):
+    order = new_work_order(machine_id=FREE_MACHINE, description=PREFIX + "同時開單")
+    start = threading.Barrier(2)
+    outcomes = []
+
+    def open_once():
+        with db.connect(get_settings().database_url) as own_conn:
+            start.wait()
+            try:
+                open_work_order(conn=own_conn, order=order, created_by="engineer")
+                outcomes.append("opened")
+            except WorkOrderRejectedError as error:
+                outcomes.append(str(error))
+
+    threads = [threading.Thread(target=open_once) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(o == "opened" for o in outcomes) == [False, True]
+    assert all("已有未結案的維修單" in o for o in outcomes if o != "opened")
+    assert len(work_orders.find_unresolved(conn=conn, machine_id=FREE_MACHINE)) == 1

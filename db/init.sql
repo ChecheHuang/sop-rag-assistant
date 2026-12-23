@@ -97,6 +97,10 @@ CREATE TABLE work_orders (
 );
 
 CREATE INDEX work_orders_machine ON work_orders (machine_id, status);
+-- 同一台機台同時只能有一張未結案的單。程式開單前會先查，但兩個人同時開的時候兩邊都查到「沒有」，
+-- 只有資料庫擋得住
+CREATE UNIQUE INDEX work_orders_one_unresolved_per_machine ON work_orders (machine_id)
+    WHERE status IN ('open', 'in_progress');
 
 -- 機台與 samples/設備保養SOP.pdf 的機台清單一致
 INSERT INTO machines (machine_id, name, location) VALUES

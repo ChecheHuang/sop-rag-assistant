@@ -257,6 +257,8 @@ def upload_document(
         )
     except (UnsupportedFormatError, InvalidDocumentError, InvalidAudienceError) as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+    # 連線的收尾在回應送出之後才跑；等到那時才提交，提交失敗使用者也已經看到「成功」
+    conn.commit()
     return DocumentOut.of(document)
 
 
@@ -272,6 +274,7 @@ def list_documents(conn: Conn, user: CurrentUser) -> list[DocumentOut]:
 def delete_document(document_id: int, conn: Conn, _: DocumentManager) -> Response:
     if not document_store.delete_document(conn=conn, document_id=document_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "找不到這份文件")
+    conn.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

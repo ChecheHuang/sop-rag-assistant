@@ -79,12 +79,14 @@ def find_relevant_hits(
     top_k: int,
     min_score: float,
 ) -> list[Hit]:
-    """向量化問題 → 混合檢索（只找這個角色看得到的文件）→ 重排序 → 門檻篩選。
+    """向量化問題 → 混合檢索（只找這個角色看得到的文件）→ 門檻篩選 → 重排序 → 取前 top_k 名。
 
-    問答與助理的搜尋工具共用。重排序前先多取一些候選，排完再取前 top_k 名。
+    問答與助理的搜尋工具共用。先篩選再排：不相關的候選若先佔了名額、之後才被門檻丟掉，
+    交給模型的切塊就會少於 top_k，排在後面的相關切塊反而進不來。
     """
     (embedding,) = embed([question])
     candidates = retrieve_hybrid(
         conn=conn, question=question, embedding=embedding, role=role, limit=CANDIDATES
     )
-    return relevant_hits(rerank(question=question, hits=candidates)[:top_k], min_score=min_score)
+    relevant = relevant_hits(candidates, min_score=min_score)
+    return rerank(question=question, hits=relevant)[:top_k]

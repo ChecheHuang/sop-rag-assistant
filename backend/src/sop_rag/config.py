@@ -31,14 +31,15 @@ class Settings(BaseSettings):
     min_relevance_score: float = 0.50
 
     # 重排序模型（例如 BAAI/bge-reranker-v2-m3）；空的代表不重排序。
-    # 預設不開：在 CPU 上每題多 2～5 秒，範例規模的文件量不出好處，見 eval/results.md
+    # 預設不開：v2-m3 在 CPU 上每題約 16 秒（Recall@1 85.5% → 92.7%），見 eval/results.md
     reranker_model: str = ""
 
     # 簽登入 token 的金鑰；空的代表每次啟動隨機產生一把（重啟後要重新登入）
     auth_secret: str = ""
     auth_token_minutes: int = 8 * 60
-    # MCP server 沒有登入畫面，用這個帳號的身分與權限執行工具
-    mcp_username: str = "engineer"
+    # MCP server 沒有登入畫面，用這個帳號的身分與權限執行工具。
+    # 預設是只能查公開文件的一般同仁；要讓對方的 agent 開單或讀限閱文件，明確改成 engineer
+    mcp_username: str = "staff"
 
     # AOI 不良品追蹤系統的位址；空的代表沒有接，助理就沒有查報表的工具
     aoi_base_url: str = ""

@@ -35,7 +35,10 @@ def ingest_document(
     max_chars: int = DEFAULT_MAX_CHARS,
     overlap: int = DEFAULT_OVERLAP,
 ) -> StoredDocument:
-    """allowed_roles：限定可看的角色，None 代表所有登入者；先用 document_audience 驗證再傳入。"""
+    """allowed_roles：限定可看的角色，先用 document_audience 驗證再傳入。
+
+    None 代表沒指定：新文件是所有登入者可看，改版則沿用舊版的限閱對象。
+    """
     fmt = detect_format(filename)
     try:
         sections = parse_document(filename=filename, data=data)
