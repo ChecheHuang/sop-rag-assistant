@@ -3,8 +3,8 @@
   --surface: #ffffff;
   --border: #e3e6ea;
   --text: #1f2328;
-  --muted: #6a737d;
-  --accent: #1f6feb;
+  --muted: #59636e;
+  --accent: #1a5fd0;
   --accent-soft: #e7f0fe;
   --danger: #c62828;
   --radius: 10px;
@@ -46,7 +46,7 @@ textarea:focus-visible,
 }
 
 .panel h2 {
-  font-size: 0.95rem;
+  font-size: 1.25rem;
   margin: 0 0 12px;
 }
 
@@ -356,8 +356,12 @@ button.cite:hover,
 
 .modes {
   display: flex;
-  flex-direction: column;
   gap: 4px;
+}
+
+.compose {
+  display: flex;
+  gap: 8px;
 }
 
 /* 寫成 .ask .modes 才蓋得過送出鈕的 .ask button */
@@ -365,8 +369,9 @@ button.cite:hover,
   border: 1px solid var(--border);
   background: var(--surface);
   border-radius: 6px;
-  padding: 2px 12px;
+  padding: 3px 16px;
   color: var(--muted);
+  font-size: 0.88rem;
 }
 
 /* 回答中模式鈕停用，但不要套用送出鈕的停用底色 */
@@ -383,6 +388,7 @@ button.cite:hover,
 
 .ask {
   display: flex;
+  flex-direction: column;
   gap: 8px;
   padding: 14px max(24px, calc((100% - 760px) / 2)) 20px;
   border-top: 1px solid var(--border);
@@ -428,6 +434,7 @@ button.cite:hover,
 .source header h2 {
   display: inline;
   margin-left: 4px;
+  font-size: 1.05rem;
   word-break: break-all;
 }
 
@@ -665,7 +672,7 @@ button.cite:hover,
 
 .draft h3 {
   margin: 0 0 8px;
-  font-size: 0.88rem;
+  font-size: 1rem;
 }
 
 .draft dl {

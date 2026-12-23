@@ -4,7 +4,7 @@
 
 上傳公司內部的 SOP 文件（PDF、Word、Excel、Markdown），用自然語言提問，系統從文件中找出相關段落交給 LLM（預設 Claude，可切換 Gemini，或地端的 Ollama）回答。**每句回答都附上引用來源**（檔名＋頁碼／章節／工作表與列），點一下就能看到原文；文件裡沒有的，直接回答「文件中沒有相關資訊」。
 
-![操作：上傳 Excel → 問料號 PN-2002-B → 串流回答附引用編號 → 點編號在右側看原文與列號](docs/demo.gif)
+![操作：以文件管理員登入 → 上傳 Excel → 問料號 PN-2002-B → 串流回答附引用編號 → 點編號在右側看原文與列號](docs/demo.gif)
 
 ## 特色
 
@@ -328,7 +328,7 @@ API 文件：後端啟動後打開 <http://localhost:8080/docs>。
 | `GET /ask-logs` | 問答紀錄，新的在前；`page`、`page_size`（上限 100）。限文件管理員 |
 | `GET /ask-logs/summary` | 最近 `days` 天（預設 7，上限 90）的彙總。限文件管理員 |
 
-設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`／`ollama`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`RERANKER_MODEL`（重排序模型，預設不開）、`AUTH_SECRET`（簽登入 token 的金鑰）、`MCP_USERNAME`（MCP server 的身分，預設 `engineer`）、`AOI_BASE_URL`（AOI 系統的位址，預設空的＝沒接）、`AOI_USERNAME`／`AOI_PASSWORD`（AOI 的唯讀帳號，都空的＝不登入）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
+設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`／`ollama`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`RERANKER_MODEL`（重排序模型，預設不開）、`AUTH_SECRET`（簽登入 token 的金鑰）、`MCP_USERNAME`（MCP server 的身分，預設 `staff`）、`AOI_BASE_URL`（AOI 系統的位址，預設空的＝沒接）、`AOI_USERNAME`／`AOI_PASSWORD`（AOI 的唯讀帳號，都空的＝不登入）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
 
 ## 專案結構
 

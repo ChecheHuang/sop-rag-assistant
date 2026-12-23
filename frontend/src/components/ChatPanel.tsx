@@ -155,25 +155,27 @@ export function ChatPanel({
             </button>
           ))}
         </div>
-        <textarea
-          value={question}
-          placeholder={hasDocuments ? '輸入問題，Enter 送出、Shift+Enter 換行' : '請先上傳文件'}
-          aria-label="問題"
-          rows={2}
-          maxLength={1000}
-          disabled={!hasDocuments}
-          onChange={(e) => setQuestion(e.target.value)}
-          onKeyDown={(e) => {
-            // 中文輸入法選字時按 Enter 不能送出
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              submit(question)
-            }
-          }}
-        />
-        <button type="submit" disabled={!hasDocuments || isAsking || !question.trim()}>
-          {isAsking ? '回答中…' : '送出'}
-        </button>
+        <div className="compose">
+          <textarea
+            value={question}
+            placeholder={hasDocuments ? '輸入問題，Enter 送出、Shift+Enter 換行' : '請先上傳文件'}
+            aria-label="問題"
+            rows={2}
+            maxLength={1000}
+            disabled={!hasDocuments}
+            onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => {
+              // 中文輸入法選字時按 Enter 不能送出
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                submit(question)
+              }
+            }}
+          />
+          <button type="submit" disabled={!hasDocuments || isAsking || !question.trim()}>
+            {isAsking ? '回答中…' : '送出'}
+          </button>
+        </div>
       </form>
     </main>
   )

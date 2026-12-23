@@ -23,3 +23,15 @@ export const splitByCitations = (answer: string): AnswerPart[] => {
   )
   return end < answer.length ? [...parts, { type: 'text', text: answer.slice(end) }] : parts
 }
+
+export type AnswerSegment = { isBold: boolean; parts: AnswerPart[] }
+
+const BOLD = /\*\*(?=\S)([^\n]+?)\*\*/
+
+/** 模型常用 Markdown 粗體標重點。先切粗體再切引用，粗體裡的 [n] 才會一樣可以點。 */
+export const parseAnswer = (answer: string): AnswerSegment[] =>
+  // split 會把括號抓到的內容插在奇數位置，所以奇數段就是粗體
+  answer
+    .split(BOLD)
+    .map((text, i) => ({ isBold: i % 2 === 1, parts: splitByCitations(text) }))
+    .filter((segment) => segment.parts.length > 0)
