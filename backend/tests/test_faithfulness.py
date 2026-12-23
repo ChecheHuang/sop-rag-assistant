@@ -74,6 +74,94 @@ def test_list_items_without_citations_use_the_citation_of_their_lead_in():
     assert other.context == ()
 
 
+# 模型（gemini-3.1-flash-lite）實際的回答：引用只標在清單最後一項，或清單後面空一行的獨立一行
+CITED_AT_LIST_END = (
+    "料號 PN-1001-A（鋁合金外殼，上蓋）的檢驗標準如下：\n"
+    "\n"
+    "*   檢驗項目：外觀\n"
+    "*   允收標準：無刮傷、無壓痕，色差 ΔE ≤ 1.5\n"
+    "*   抽樣方式：AQL 0.65\n"
+    "*   檢驗頻率：每批 [1]"
+)
+CITED_ON_ITS_OWN_LINE = (
+    "料號 PN-2002-B（ABS 按鍵，黑）的檢驗標準如下：\n"
+    "\n"
+    "* 檢驗項目：色差\n"
+    "* 允收標準：ΔE ≤ 1.0\n"
+    "* 抽樣方式：AQL 1.0\n"
+    "* 檢驗頻率：每批\n"
+    "\n"
+    "[1]"
+)
+
+
+def test_list_items_use_the_citation_at_the_end_of_the_list():
+    *rest, last = answer_sentences(CITED_AT_LIST_END, count=5)
+
+    assert last.cited == (1,)
+    # 「如下：」的開場也是在介紹這個清單，一起參考 [1]
+    assert [(s.cited, s.context) for s in rest] == [((), (1,))] * 4
+
+
+def test_a_line_with_only_citations_belongs_to_the_block_before_it():
+    sentences = answer_sentences(CITED_ON_ITS_OWN_LINE, count=5)
+
+    # 「[1]」那一行沒有內容，不是句子；它的引用給前面的開場與清單
+    assert len(sentences) == 5
+    assert all((s.cited, s.context) == ((), (1,)) for s in sentences)
+
+
+def test_list_item_positions_cover_the_bullet_and_the_text():
+    sentences = answer_sentences(CITED_AT_LIST_END, count=5)
+
+    first_item = sentences[1]
+    assert first_item.text == "*   檢驗項目：外觀"
+    assert CITED_AT_LIST_END[first_item.start : first_item.end] == first_item.text
+
+
+def test_items_of_a_list_separated_by_blank_lines_share_its_citations():
+    first, second = answer_sentences("- 每天清潔濾網\n\n- 每週檢查油位 [2]", count=2)
+
+    assert first.context == (2,)
+
+
+def test_citations_after_a_sentence_in_the_same_paragraph_are_used_as_context():
+    first, second = answer_sentences("先關閉主電源。\n再拆下濾網 [1]。", count=1)
+
+    assert (first.cited, first.context) == ((), (1,))
+
+
+def test_paragraphs_on_other_topics_do_not_share_citations():
+    sentences = answer_sentences(
+        "潤滑油每 500 小時更換 [1]。\n\n"
+        "油壓維持在 5 MPa。\n\n"
+        "- 每天清潔 [2]\n\n"
+        "另外，備品放在 B 倉。\n\n"
+        "- 每週檢查油位",
+        count=2,
+    )
+
+    # 沒有冒號介紹、也不是同一個清單的段落，不互相套用
+    assert [s.context for s in sentences] == [(), (), (), (), ()]
+
+
+def test_a_line_with_only_citations_only_goes_to_the_nearest_block_before_it():
+    first, second = answer_sentences(
+        "潤滑油每 500 小時更換。\n\n油壓維持在 5 MPa。\n\n[2]", count=2
+    )
+
+    assert (first.context, second.context) == ((), (2,))
+
+
+def test_check_message_marks_items_cited_at_the_end_of_the_list_with_context():
+    message = build_check_message(
+        sentences=answer_sentences(CITED_ON_ITS_OWN_LINE, count=3), hits=HITS
+    )
+
+    assert '<sentence id="2" cites="" context="1">* 檢驗項目：色差</sentence>' in message
+    assert 'index="1"' in message and 'index="2"' not in message
+
+
 def test_code_fences_and_table_rules_are_not_sentences():
     sentences = answer_sentences("```\n| 項目 | 值 |\n|---|---|\n```", count=1)
 

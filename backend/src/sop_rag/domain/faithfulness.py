@@ -17,8 +17,9 @@ FAITHFULNESS_SYSTEM_PROMPT = """\
 你負責檢查一段回答的每一句，是否被它引用的文件片段支持。
 
 輸入：<documents> 是回答引用到的片段；<sentences> 是回答拆成的句子，cites 是這句引用的片段編號。\
-沒有 cites、但有 context 的句子，是條列或段落裡接在「步驟如下 [1]：」這類句子後面的項目，\
-context 是那一句的引用編號。
+沒有 cites、但有 context 的句子，是同一個段落或清單裡沒有自己標引用的句子\
+（引用常只標在「步驟如下 [1]：」或段落、清單的最後一行），\
+context 是同一段落或清單裡其他句子的引用編號。
 
 判斷規則：
 - 句子的內容能在它引用的片段（或 context 的片段）裡找到（意思相同即可，不必逐字），才算有依據。
@@ -41,9 +42,13 @@ _SENTENCE_END = re.compile(r"(?<=[。！？!?；;])")
 _CLOSING = " 。；;*_」』）)\"'”’"
 # 去掉這些之後還有字，才算一個要檢查的句子（條列符號、標點、引用編號、程式碼圍欄、表格線都不算內容）
 _NOT_CONTENT = re.compile(r"[\s\-*#>•·、，,。！？!?；;：:（）()「」『』\d.`|_]+")
-# 空白行隔開的是不同段落；條列項目沿用引用時不跨段落
+# 空白行隔開的是不同段落；沒有引用的句子只參考同一區塊（段落或一整個清單）裡的引用
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 _LINE = re.compile(r"[^\n]+")
+# 條列項目：「* 」「- 」「1. 」開頭（前面可以縮排）；跟前端 lib/answerBlocks.ts 認得的一樣
+_LIST_ITEM = re.compile(r"[ \t]*(?:[*-]|\d+\.)[ \t]+")
+# 「如下：」結尾的段落是在介紹下一段
+_LEAD_IN_END = ("：", ":")
 
 
 class InvalidVerdictError(ValueError):
@@ -56,7 +61,8 @@ class Sentence:
     text: str
     # 這句自己引用的片段編號；超出範圍的（模型編造的）已經丟掉
     cited: tuple[int, ...]
-    # 這句沒有引用時，同一段落前面最近一句的引用（條列項目接在「步驟如下 [1]：」後面）
+    # 這句沒有引用時，同一區塊（段落或一整個清單，見 _line_blocks）裡所有的引用，依出現順序。
+    # 只給檢查者參考，不代表這句自己有引用：模型常只在「步驟如下 [1]：」或清單最後一行標引用
     context: tuple[int, ...] = ()
     # 在回答裡的位置 [start, end)，以 UTF-16 單位計算：前端（JavaScript）的字串索引是 UTF-16，
     # 這裡直接算成它的單位，遇到表情符號這類字才不會錯開；同一句出現兩次也標得到對的那一次
@@ -74,7 +80,13 @@ class FaithfulnessReport:
 class _Piece:
     start: int
     text: str
-    paragraph: int
+    block: int
+
+
+@dataclass(frozen=True)
+class _Line:
+    start: int
+    text: str
 
 
 def answer_sentences(answer: str, *, count: int) -> tuple[Sentence, ...]:
@@ -82,15 +94,24 @@ def answer_sentences(answer: str, *, count: int) -> tuple[Sentence, ...]:
 
     count 是片段數，用來丟掉模型編造的編號（跟 cited_numbers 一樣）。
     """
-    paragraph_starts = [m.end() for m in _BLANK_LINE.finditer(answer)]
+    lines = [
+        _Line(start=m.start(), text=m.group()) for m in _LINE.finditer(answer) if m.group().strip()
+    ]
+    blocks = _line_blocks(answer=answer, lines=lines)
+    # 區塊的引用從整段原文算：只有「[1]」的那一行不算句子，但它的引用要算進去
+    block_cites = {
+        block: tuple(
+            cited_numbers(
+                "\n".join(line.text for line, b in zip(lines, blocks, strict=True) if b == block),
+                count=count,
+            )
+        )
+        for block in set(blocks)
+    }
     pieces = [
         piece
-        for line in _LINE.finditer(answer)
-        for piece in _line_pieces(
-            line=line.group(),
-            start=line.start(),
-            paragraph=sum(start <= line.start() for start in paragraph_starts),
-        )
+        for line, block in zip(lines, blocks, strict=True)
+        for piece in _line_pieces(line=line.text, start=line.start, block=block)
         if _has_content(piece.text)
     ]
     own = [tuple(cited_numbers(p.text, count=count)) for p in pieces]
@@ -98,7 +119,7 @@ def answer_sentences(answer: str, *, count: int) -> tuple[Sentence, ...]:
         Sentence(
             text=piece.text,
             cited=own[index],
-            context=() if own[index] else _context(pieces=pieces, cites=own, index=index),
+            context=() if own[index] else block_cites[piece.block],
             start=_utf16_length(answer[: piece.start]),
             end=_utf16_length(answer[: piece.start + len(piece.text)]),
         )
@@ -156,7 +177,7 @@ def extract_json_object(text: str) -> object:
     return found
 
 
-def _line_pieces(*, line: str, start: int, paragraph: int) -> list[_Piece]:
+def _line_pieces(*, line: str, start: int, block: int) -> list[_Piece]:
     """一行切成句子，記下每句在回答裡的位置（前後空白去掉之後）。"""
     raw = _attach_trailing_citations(_SENTENCE_END.split(line))
     offsets = [sum(len(piece) for piece in raw[:i]) for i in range(len(raw))]
@@ -164,7 +185,7 @@ def _line_pieces(*, line: str, start: int, paragraph: int) -> list[_Piece]:
         _Piece(
             start=start + offset + len(piece) - len(piece.lstrip()),
             text=piece.strip(),
-            paragraph=paragraph,
+            block=block,
         )
         for piece, offset in zip(raw, offsets, strict=True)
     ]
@@ -184,18 +205,46 @@ def _attach_trailing_citations(pieces: Sequence[str]) -> list[str]:
     return reduce(merge, pieces, [])
 
 
-def _context(
-    *, pieces: Sequence[_Piece], cites: Sequence[tuple[int, ...]], index: int
-) -> tuple[int, ...]:
-    paragraph = pieces[index].paragraph
-    return next(
-        (
-            cites[i]
-            for i in range(index - 1, -1, -1)
-            if pieces[i].paragraph == paragraph and cites[i]
-        ),
-        (),
+def _line_blocks(*, answer: str, lines: Sequence[_Line]) -> list[int]:
+    """每一行屬於哪個區塊。區塊是空白行隔開的段落，再把下面三種段落併進前一段：
+
+    - 只有引用編號（「…每批\\n\\n[1]」）：它標的是前一段的內容
+    - 前一段以清單項目結尾、這段以清單項目開頭：項目之間空一行，仍是同一個清單
+    - 前一段以冒號結尾（「檢驗標準如下：」）：前一段是在介紹這一段
+
+    其他空白行隔開的段落各自獨立，不同主題的引用不互相套用。
+    """
+    paragraph_starts = [m.end() for m in _BLANK_LINE.finditer(answer)]
+    paragraph_of = [sum(start <= line.start for start in paragraph_starts) for line in lines]
+    order = list(dict.fromkeys(paragraph_of))
+    paragraphs = [
+        [line.text for line, p in zip(lines, paragraph_of, strict=True) if p == paragraph]
+        for paragraph in order
+    ]
+    starts_block = [
+        index == 0 or not _joins_previous(previous=paragraphs[index - 1], current=paragraph)
+        for index, paragraph in enumerate(paragraphs)
+    ]
+    # 區塊編號 = 到這段為止開了幾個新區塊
+    block_of = {p: sum(starts_block[: i + 1]) for i, p in enumerate(order)}
+    return [block_of[p] for p in paragraph_of]
+
+
+def _joins_previous(*, previous: Sequence[str], current: Sequence[str]) -> bool:
+    is_citations_only = not any(map(_has_content, current)) and any(
+        CITATION_PATTERN.search(line) for line in current
     )
+    is_same_list = _is_list_item(previous[-1]) and _is_list_item(current[0])
+    return is_citations_only or is_same_list or _is_lead_in(previous[-1])
+
+
+def _is_list_item(line: str) -> bool:
+    return _LIST_ITEM.match(line) is not None
+
+
+def _is_lead_in(line: str) -> bool:
+    # 冒號後面可能還跟著引用編號或粗體的 **：「步驟如下 [1]：」「**檢驗標準：**」
+    return CITATION_PATTERN.sub("", line).rstrip(" \t*_").endswith(_LEAD_IN_END)
 
 
 def _has_content(piece: str) -> bool:

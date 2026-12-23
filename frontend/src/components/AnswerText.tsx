@@ -1,3 +1,4 @@
+import { answerBlocks, type AnswerSlice } from '../lib/answerBlocks'
 import { splitByCitations, type AnswerPart } from '../lib/citations'
 import { answerRuns } from '../lib/faithfulness'
 import type { Citation } from '../types'
@@ -34,17 +35,29 @@ export function AnswerText({ answer, citations, selected, onSelect, unsupported 
     )
   }
 
+  const renderSlice = (slice: AnswerSlice) =>
+    answerRuns({ answer: slice.text, unsupported: slice.unsupported }).map((run, i) => {
+      const Tag = run.isBold ? 'strong' : 'span'
+      const content = <Tag>{splitByCitations(run.text).map(renderPart)}</Tag>
+      if (!run.isUnsupported) return <span key={i}>{content}</span>
+      return (
+        <span key={i} className="unsupported" title={UNSUPPORTED_HINT}>
+          {content}
+          {run.endsUnsupported && <span className="visually-hidden">（{UNSUPPORTED_HINT}）</span>}
+        </span>
+      )
+    })
+
   return (
     <div className="answer-text">
-      {answerRuns({ answer, unsupported }).map((run, i) => {
-        const Tag = run.isBold ? 'strong' : 'span'
-        const content = <Tag>{splitByCitations(run.text).map(renderPart)}</Tag>
-        if (!run.isUnsupported) return <span key={i}>{content}</span>
+      {answerBlocks({ answer, unsupported }).map((block, i) => {
+        if (block.type === 'text') return <div key={i}>{renderSlice(block)}</div>
+        const items = block.items.map((item, j) => <li key={j}>{renderSlice(item)}</li>)
+        if (!block.isOrdered) return <ul key={i}>{items}</ul>
         return (
-          <span key={i} className="unsupported" title={UNSUPPORTED_HINT}>
-            {content}
-            {run.endsUnsupported && <span className="visually-hidden">（{UNSUPPORTED_HINT}）</span>}
-          </span>
+          <ol key={i} start={block.start}>
+            {items}
+          </ol>
         )
       })}
     </div>
