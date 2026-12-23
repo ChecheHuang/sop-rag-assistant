@@ -10,6 +10,7 @@ dependencies = [
     "anthropic>=2.21.0",
     "fastapi>=0.168.0",
     "google-genai>=3.9.0",
+    "mcp>=2.4.1",
     "openpyxl>=3.1.5",
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.10",

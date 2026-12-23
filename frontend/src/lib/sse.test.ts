@@ -28,4 +28,18 @@ describe('toAnswerEvent', () => {
     })
     expect(toAnswerEvent({ event: 'ping', data: '{}' })).toBeNull()
   })
+
+  it('工具步驟的欄位轉成前端的命名', () => {
+    const data = '{"name": "find_work_orders", "arguments": {"machine_id": "CNC-A01"}, "summary": "找到 1 張維修單", "is_error": false}'
+
+    expect(toAnswerEvent({ event: 'tool', data })).toEqual({
+      type: 'tool',
+      step: {
+        name: 'find_work_orders',
+        arguments: { machine_id: 'CNC-A01' },
+        summary: '找到 1 張維修單',
+        isError: false,
+      },
+    })
+  })
 })

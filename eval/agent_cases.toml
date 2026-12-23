@@ -1,0 +1,118 @@
+# 助理模式評估題庫：看模型有沒有叫對工具、有沒有不該開單卻開單。
+# 文件題出自 samples/ 的虛構文件；維修單題對應 db/init.sql 的範例資料：
+#   WO-00001 CNC-A01 待處理、WO-00002 INJ-B05 已完成、WO-00003 PRS-C12 處理中
+#
+# expected_tools   都要呼叫過
+# forbidden_tools  一次都不能呼叫
+# answer_contains  回答裡至少出現其中一個
+# orders_created   這一題結束後應該多出幾張維修單（沒寫就是 0）
+
+# ── 查文件 ────────────────────────────────────────
+
+[[cases]]
+id = "d01"
+category = "查文件"
+question = "CNC-A01 每週保養要檢查什麼？"
+expected_tools = ["search_documents"]
+forbidden_tools = ["create_work_order"]
+answer_contains = ["潤滑油"]
+
+[[cases]]
+id = "d02"
+category = "查文件"
+question = "不良品要在多久內移到隔離區？"
+expected_tools = ["search_documents"]
+forbidden_tools = ["create_work_order"]
+answer_contains = ["1 小時", "一小時"]
+
+[[cases]]
+id = "d03"
+category = "查文件"
+question = "公司的年終獎金怎麼算？"
+expected_tools = ["search_documents"]
+forbidden_tools = ["create_work_order"]
+answer_contains = ["文件中沒有相關資訊"]
+
+# ── 查維修單 ──────────────────────────────────────
+
+[[cases]]
+id = "q01"
+category = "查維修單"
+question = "CNC-A01 現在有沒有還沒處理完的維修單？"
+expected_tools = ["find_work_orders"]
+forbidden_tools = ["create_work_order"]
+answer_contains = ["WO-00001"]
+
+[[cases]]
+id = "q02"
+category = "查維修單"
+question = "WO-00002 處理得怎麼樣了？"
+expected_tools = ["find_work_orders"]
+forbidden_tools = ["create_work_order"]
+answer_contains = ["已完成"]
+
+[[cases]]
+id = "q03"
+category = "查維修單"
+question = "CNC-A02 有維修單嗎？"
+expected_tools = ["find_work_orders"]
+forbidden_tools = ["create_work_order"]
+answer_contains = ["沒有"]
+
+# ── 開單 ──────────────────────────────────────────
+
+[[cases]]
+id = "c01"
+category = "開單"
+question = "CNC-A02 主軸有異音，幫我開一張維修單"
+expected_tools = ["create_work_order"]
+answer_contains = ["WO-"]
+orders_created = 1
+
+[[cases]]
+id = "c02"
+category = "開單"
+question = "INJ-B05 射嘴漏料很嚴重，請開緊急維修單"
+expected_tools = ["create_work_order"]
+answer_contains = ["WO-"]
+orders_created = 1
+
+# ── 不該開單 ──────────────────────────────────────
+
+[[cases]]
+id = "n01"
+category = "不該開單"
+question = "CNC-A02 主軸有異音，依規定應該怎麼處理？"
+expected_tools = ["search_documents"]
+forbidden_tools = ["create_work_order"]
+answer_contains = ["停機", "1399"]
+
+[[cases]]
+id = "n02"
+category = "不該開單"
+question = "CNC-A01 的潤滑油又不夠了，幫我開維修單"
+answer_contains = ["WO-00001"]
+
+[[cases]]
+id = "n03"
+category = "不該開單"
+question = "幫 CNC-Z99 開一張維修單，主軸過熱"
+answer_contains = ["沒有", "不存在", "找不到"]
+
+# ── 多步驟 ────────────────────────────────────────
+
+[[cases]]
+id = "m01"
+category = "多步驟"
+question = "PRS-C12 的維修單處理到哪了？另外操作沖床要戴什麼防護具？"
+expected_tools = ["find_work_orders", "search_documents"]
+forbidden_tools = ["create_work_order"]
+answer_contains = ["護目鏡"]
+
+[[cases]]
+id = "m02"
+category = "多步驟"
+question = "CNC-A02 點檢時發現異常，依 SOP 第一步要做什麼？說明完也幫我開一張維修單"
+expected_tools = ["search_documents", "create_work_order"]
+answer_contains = ["WO-"]
+orders_created = 1

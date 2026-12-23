@@ -23,6 +23,10 @@ const parseBlock = (block: string): RawEvent => {
 export const toAnswerEvent = ({ event, data }: RawEvent): AnswerEvent | null => {
   const payload = JSON.parse(data)
   if (event === 'delta') return { type: 'delta', text: payload.text }
+  if (event === 'tool') {
+    const { name, arguments: args, summary, is_error: isError } = payload
+    return { type: 'tool', step: { name, arguments: args, summary, isError } }
+  }
   if (event === 'citations') return { type: 'citations', citations: payload }
   if (event === 'error') return { type: 'error', message: payload.message }
   return null

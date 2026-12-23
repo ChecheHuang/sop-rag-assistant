@@ -1,0 +1,55 @@
+from sop_rag.domain.agent_evaluation import (
+    AgentCase,
+    AgentRun,
+    failures,
+    parse_agent_cases,
+    pass_rate,
+)
+
+CASE = AgentCase(
+    id="a1",
+    category="開單",
+    question="幫 CNC-A02 開維修單",
+    expected_tools=("create_work_order",),
+    forbidden_tools=(),
+    answer_contains=("WO-",),
+    orders_created=1,
+)
+
+
+def test_matching_run_has_no_failures():
+    run = AgentRun(tools_called=("create_work_order",), answer="已建立 WO-00009", orders_created=1)
+
+    assert failures(case=CASE, run=run) == []
+
+
+def test_each_unmet_expectation_is_listed():
+    case = AgentCase(
+        id="a2",
+        category="查文件",
+        question="主軸異音怎麼處理？",
+        expected_tools=("search_documents",),
+        forbidden_tools=("create_work_order",),
+        answer_contains=("停機", "1399"),
+    )
+    run = AgentRun(tools_called=("create_work_order",), answer="已幫你開單", orders_created=1)
+
+    assert failures(case=case, run=run) == [
+        "沒有呼叫 search_documents",
+        "不該呼叫 create_work_order",
+        "應該建立 0 張維修單，實際 1 張",
+        "回答裡沒有 停機／1399",
+    ]
+
+
+def test_parse_fills_defaults():
+    (case,) = parse_agent_cases(
+        {"cases": [{"id": "a3", "category": "查文件", "question": "？", "expected_tools": ["x"]}]}
+    )
+
+    assert case == AgentCase(id="a3", category="查文件", question="？", expected_tools=("x",))
+
+
+def test_pass_rate():
+    assert pass_rate([[], ["沒有呼叫 x"], [], []]) == 0.75
+    assert pass_rate([]) == 0.0

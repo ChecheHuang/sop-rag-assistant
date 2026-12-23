@@ -1,5 +1,5 @@
 import { parseSseBuffer, toAnswerEvent } from './lib/sse'
-import type { AnswerEvent, DocumentInfo } from './types'
+import type { AnswerEvent, DocumentInfo, Mode } from './types'
 
 const BASE = '/api'
 
@@ -32,15 +32,17 @@ export const deleteDocument = async (id: number): Promise<void> => {
 
 /** EventSource 只能 GET，問題要用 POST 送，所以自己讀 fetch 的串流再切 SSE 事件。 */
 export const askQuestion = async ({
+  mode,
   question,
   onEvent,
   signal,
 }: {
+  mode: Mode
   question: string
   onEvent: (event: AnswerEvent) => void
   signal?: AbortSignal
 }): Promise<void> => {
-  const response = await request('/ask', {
+  const response = await request(mode === 'agent' ? '/agent' : '/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ question }),

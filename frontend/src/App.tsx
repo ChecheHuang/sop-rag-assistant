@@ -3,11 +3,12 @@ import { askQuestion, deleteDocument, listDocuments, uploadDocument } from './ap
 import { ChatPanel } from './components/ChatPanel'
 import { DocumentPanel } from './components/DocumentPanel'
 import { SourcePanel } from './components/SourcePanel'
-import type { AnswerEvent, Citation, DocumentInfo, Turn } from './types'
+import type { AnswerEvent, Citation, DocumentInfo, Mode, Turn } from './types'
 
 // 純函式：把一個串流事件套用到該輪問答上
 const applyEvent = (turn: Turn, event: AnswerEvent): Turn => {
   if (event.type === 'delta') return { ...turn, answer: turn.answer + event.text }
+  if (event.type === 'tool') return { ...turn, steps: [...turn.steps, event.step] }
   if (event.type === 'citations') return { ...turn, citations: event.citations, status: 'done' }
   return { ...turn, status: 'error', error: event.message }
 }
@@ -49,11 +50,11 @@ export default function App() {
   const updateTurn = (id: number, update: (turn: Turn) => Turn) =>
     setTurns((current) => current.map((turn) => (turn.id === id ? update(turn) : turn)))
 
-  const ask = async (question: string) => {
+  const ask = async ({ mode, question }: { mode: Mode; question: string }) => {
     const id = Date.now()
-    setTurns((current) => [...current, { id, question, answer: '', citations: [], status: 'streaming' }])
+    setTurns((current) => [...current, { id, question, answer: '', steps: [], citations: [], status: 'streaming' }])
     try {
-      await askQuestion({ question, onEvent: (event) => updateTurn(id, (turn) => applyEvent(turn, event)) })
+      await askQuestion({ mode, question, onEvent: (event) => updateTurn(id, (turn) => applyEvent(turn, event)) })
       // 串流意外中斷、沒收到 citations 時也要結束「回答中」狀態
       updateTurn(id, (turn) => (turn.status === 'streaming' ? { ...turn, status: 'done' } : turn))
     } catch (error) {

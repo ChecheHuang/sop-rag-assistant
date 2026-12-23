@@ -259,6 +259,38 @@ textarea:focus-visible,
   color: var(--muted);
 }
 
+.steps {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0 0 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.82rem;
+}
+
+.steps li {
+  display: flex;
+  gap: 10px;
+  padding: 2px 0;
+}
+
+.steps li::before {
+  content: '✓';
+  color: var(--accent);
+}
+
+.steps li.failed::before {
+  content: '✕';
+  color: var(--danger);
+}
+
+.steps .result {
+  color: var(--muted);
+}
+
+.steps li.failed .result {
+  color: var(--danger);
+}
+
 .error {
   color: var(--danger);
   margin: 8px 0 0;
@@ -320,6 +352,27 @@ button.cite:hover,
 
 .location {
   color: var(--muted);
+}
+
+.modes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 寫成 .ask .modes 才蓋得過送出鈕的 .ask button */
+.ask .modes button {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 6px;
+  padding: 2px 12px;
+  color: var(--muted);
+}
+
+.ask .modes button.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .ask {

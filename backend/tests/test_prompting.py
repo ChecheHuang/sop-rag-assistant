@@ -4,6 +4,8 @@ from sop_rag.domain.prompting import (
     build_user_message,
     citations_for,
     cited_numbers,
+    number_hits,
+    render_documents,
     source_location,
 )
 from sop_rag.domain.retrieval import Hit, relevant_hits
@@ -78,3 +80,20 @@ def test_relevant_hits_drops_scores_below_threshold():
     hits = [hit(1, score=0.7), hit(2, score=0.5), hit(3, score=0.49)]
 
     assert [h.chunk_id for h in relevant_hits(hits, min_score=0.5)] == [1, 2]
+
+
+def test_number_hits_keeps_known_numbers_and_appends_new_ones():
+    first, numbered_first = number_hits(known=[], found=[hit(10), hit(20)])
+    second, numbered_second = number_hits(known=first, found=[hit(30), hit(10), hit(30)])
+
+    assert [(n, h.chunk_id) for n, h in numbered_first] == [(1, 10), (2, 20)]
+    assert [h.chunk_id for h in second] == [10, 20, 30]
+    # 已經出現過的 10 沿用編號 1；同一次搜尋裡重複的 30 也只佔一個編號
+    assert [(n, h.chunk_id) for n, h in numbered_second] == [(3, 30), (1, 10), (3, 30)]
+
+
+def test_render_documents_uses_given_numbers():
+    text = render_documents([(4, hit(30, content="內容丙"))])
+
+    assert text.startswith('<documents>\n<document index="4" filename="a.md"')
+    assert "內容丙" in text

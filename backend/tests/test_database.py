@@ -25,7 +25,7 @@ def test_tables_exist(conn):
     rows = conn.execute(
         "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
     ).fetchall()
-    assert {"documents", "chunks"} <= {name for (name,) in rows}
+    assert {"documents", "chunks", "machines", "work_orders"} <= {name for (name,) in rows}
 
 
 def test_search_indexes_exist(conn):

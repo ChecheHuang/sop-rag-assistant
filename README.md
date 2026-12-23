@@ -14,6 +14,8 @@
 - **文件不外流**：embedding 用本機的 bge-m3，只有「問題＋檢索到的幾個片段」會送到 LLM API。
 - **LLM 可切換**：預設 Claude，設 `LLM_PROVIDER=gemini` 改用 Gemini（有免費額度，方便試用）；核心邏輯不依賴特定供應商，新增一家只要多一個 adapter。
 - **串流回答**：SSE 一段一段送到前端，回答完再送引用清單。
+- **助理模式（工具呼叫）**：除了查文件，模型還能查設備維修單、幫你開單，自己決定要用哪些工具、可以連續用好幾個；每一步都顯示在畫面上。
+- **MCP server**：同一組工具也以 MCP 開放，Claude Code、Claude Desktop 這類外部 agent 可以直接接上來用。
 
 ## 快速開始（Docker）
 
@@ -35,8 +37,9 @@ flowchart LR
     end
     subgraph 後端["後端（FastAPI）"]
         API[api/<br/>路由・SSE]
-        SVC[services/<br/>匯入・檢索・回答]
-        DOM[domain/<br/>純函式：切塊・RRF・prompt・引用・評估]
+        SVC[services/<br/>匯入・檢索・回答・助理迴圈・工具]
+        DOM[domain/<br/>純函式：切塊・RRF・prompt・引用・工具規格・評估]
+        MCP[mcp_server<br/>同一組工具，stdio]
         PAR[parsers/<br/>PDF・Word・Excel・Markdown]
         ADP[adapters/<br/>資料庫・embedding・LLM]
     end
@@ -49,6 +52,8 @@ flowchart LR
     SVC --> DOM
     SVC --> PAR
     SVC --> ADP
+    MCP --> SVC
+    EXT[外部 agent<br/>Claude Code 等] -- MCP --> MCP
     ADP --> DB
     ADP --> EMB
     ADP --> LLM
@@ -63,6 +68,39 @@ flowchart LR
 3. 留下向量相似度 ≥ 0.50、或精確比對到代碼的切塊；一筆都沒有就直接回「文件中沒有相關資訊」，不呼叫 LLM。
 4. 片段編號後放進 prompt，要求 LLM 只根據片段回答、每句標 `[n]`；片段內容會先跳脫，避免文件裡的文字冒充指令。
 5. 以 SSE 串流回答；結束後解析回答中出現的編號，回傳對應切塊的檔名、位置與原文。
+
+### 助理模式
+
+問答模式的流程是寫死的（一定先檢索再回答）；助理模式把「下一步做什麼」交給模型決定。
+
+| 工具 | 做什麼 | 讀／寫 |
+|---|---|---|
+| `search_documents` | 混合檢索 SOP 文件，回傳帶編號的片段（跟問答模式同一套檢索與門檻） | 讀 |
+| `find_work_orders` | 依單號、機台、狀態查設備維修單（MF-11） | 讀 |
+| `create_work_order` | 建立設備維修單 | 寫 |
+
+1. 問題連同三個工具的規格送給 LLM；模型回覆文字，或要求呼叫工具。
+2. 後端執行工具、把結果接回對話，再讓模型繼續；一題最多 6 輪，超過就停下來回報。
+3. 模型不再呼叫工具時結束，解析回答裡的 `[n]` 對回搜尋到的片段。一題搜尋好幾次時，編號跨次累加、同一個切塊沿用原編號。
+
+寫入工具不能只靠 prompt 約束，所以防護寫在程式裡：
+
+- **引數一律驗證**：機台編號格式、描述長度、優先度都在建立值的那一刻檢查，不合就把原因回給模型，不會進到資料庫。
+- **不存在的機台開不了單**：`work_orders.machine_id` 有外鍵，模型編出來的編號會被資料庫擋下，並回報現有機台清單。
+- **同一台機台不重複開單**：已有未結案的維修單時拒絕，並把那張單回給模型，讓它轉告使用者。
+- **工具失敗照實回報**：結果標成 `is_error` 送回模型，畫面上的步驟也標紅，不會被說成已完成。
+- **工具結果當資料不當指令**：文件片段照樣跳脫，系統提示也規定忽略結果裡的指令。
+
+助理模式沒有用代管的 agent 服務，迴圈是自己寫的：要同時支援 Claude 與 Gemini，而且工具要在自己的網路裡查資料庫。
+
+### MCP server
+
+```bash
+cd backend
+claude mcp add sop-rag -- uv run python -m sop_rag.mcp_server    # 接到 Claude Code；其他 MCP 用戶端用同一個指令啟動（stdio）
+```
+
+工具的規格與實作跟助理模式是同一份（`domain/tools.py`、`services/tools.py`），差別只在誰來決定呼叫：助理模式是這個專案自己的迴圈，MCP 是對方的 agent。
 
 ## 檢索品質評估
 
@@ -91,6 +129,18 @@ flowchart LR
 
 無答案題裡有 7 題通過了相似度門檻（例如「INJ-B05 的採購價格」精確比對到機台編號），全靠 prompt 規則讓模型拒答，沒有一題自己編答案。
 
+### 助理模式評估
+
+`eval/agent_cases.toml` 有 13 題，分成查文件、查維修單、開單、不該開單、多步驟五類。每題檢查四件事：該呼叫的工具有沒有呼叫、不該呼叫的有沒有呼叫、實際建立了幾張維修單、回答有沒有包含關鍵內容。「不該開單」那一類是重點：只問怎麼處理時不能開單、已有未結案的單不能重複開、機台不存在時不能說開好了。
+
+```bash
+uv run python scripts/evaluate_agent.py    # 需要 API 金鑰；結果寫到 eval/agent_results.md
+```
+
+評估會真的建立維修單，每一題結束就刪掉。
+
+用 `gemini-3.5-flash-lite` 跑的結果是 13 題全過（[`eval/agent_results.md`](eval/agent_results.md)）。其中兩題值得注意：「已有未結案的單還要求開單」和「機台不存在」，模型都直接呼叫了 `create_work_order`，是被程式的防護擋下來、模型再照實轉告使用者才通過的。也就是說這兩種情況靠的是程式而不是模型的自制，這正是防護不能只寫在 prompt 的原因。13 題樣本很小，Claude 版沒有跑過。
+
 ## 設計取捨
 
 完整的設計說明、評估解讀與已知限制見 [`docs/design.md`](docs/design.md)。
@@ -117,6 +167,8 @@ uv sync
 uv run pytest                           # -m "not db" 跳過要資料庫的、-m "not model" 跳過要載入 bge-m3 的
 uv run uvicorn sop_rag.api.main:app --reload --port 8080
 uv run python scripts/evaluate.py       # 評估檢索品質
+uv run python scripts/evaluate_agent.py # 評估助理模式的工具選擇（需要 API 金鑰）
+uv run python -m sop_rag.mcp_server     # MCP server（stdio）
 
 cd frontend
 npm install
@@ -126,12 +178,15 @@ npm test
 
 API 文件：後端啟動後打開 <http://localhost:8080/docs>。
 
+`db/init.sql` 只在資料庫 volume 第一次建立時執行；拉到新版後少了 `machines`、`work_orders` 兩張表的話，用 `docker compose down -v` 重建（會清掉已上傳的文件）。
+
 | 端點 | 說明 |
 |---|---|
 | `POST /documents` | 上傳文件（multipart），同檔名取代舊版；上限 20 MB |
 | `GET /documents` | 列出文件 |
 | `DELETE /documents/{id}` | 刪除文件與其切塊 |
 | `POST /ask` | `{"question": "..."}`，回傳 SSE：`delta`（回答文字）→ `citations`（引用）；失敗時 `error` |
+| `POST /agent` | 助理模式，請求格式相同；SSE 多一種 `tool` 事件（每呼叫完一個工具送一次：工具名稱、引數、結果摘要、是否失敗） |
 
 設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
 
@@ -140,15 +195,17 @@ API 文件：後端啟動後打開 <http://localhost:8080/docs>。
 ```
 backend/
   src/sop_rag/
-    domain/       純函式：chunking、retrieval（RRF、門檻）、prompting、evaluation
+    domain/       純函式：chunking、retrieval（RRF、門檻）、prompting、evaluation、
+                  tools（工具規格）、work_orders（維修單驗證）、agent_evaluation
     parsers/      PDF／Word／Excel／Markdown → 段落＋來源位置
-    adapters/     資料庫、bge-m3、Claude／Gemini API
-    services/     匯入、檢索策略、選擇 LLM、回答
+    adapters/     資料庫、維修單、bge-m3、Claude／Gemini API
+    services/     匯入、檢索策略、選擇 LLM、回答、agent（助理迴圈）、tools（工具實作）
     api/          FastAPI 路由
-  scripts/        make_samples.py（產生範例）、evaluate.py（評估）
+    mcp_server.py 以 MCP 開放同一組工具
+  scripts/        make_samples.py（產生範例）、evaluate.py、evaluate_agent.py（評估）
   tests/
 frontend/         React＋Vite＋TypeScript
-db/init.sql       資料表與索引
+db/init.sql       資料表、索引，以及虛構的機台與維修單範例資料
 eval/             評估題庫與結果
 samples/          虛構的工廠 SOP 範例
 ```
@@ -157,7 +214,8 @@ samples/          虛構的工廠 SOP 範例
 
 - 不支援掃描檔 PDF（沒有 OCR），上傳時會提示沒有可擷取的文字。
 - 每個問題獨立回答，不支援多輪追問。
-- 沒有登入與權限控管。
+- 沒有登入與權限控管；助理模式誰都能開單，正式使用要先接上身分驗證，並把開單改成使用者確認後才送出。
+- 維修單是這個專案自己的示範資料表，沒有串接真實的工單系統。
 - 評估題庫規模小（36 題、27 個切塊），數字用來比較策略差異，不代表大型文件庫的表現。
 
 `samples/` 裡的文件、公司名稱「青禾精密」與所有編號都是虛構的。

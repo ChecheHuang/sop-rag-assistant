@@ -1,20 +1,37 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Citation, Turn } from '../types'
+import { describeStep } from '../lib/steps'
+import type { Citation, Mode, Turn } from '../types'
 import { AnswerText } from './AnswerText'
 
-const EXAMPLES = ['不良品要在多久內移到隔離區？', 'PN-2002-B 的檢驗標準是什麼？', '新人報到要帶哪些證件？']
+const MODES: Record<Mode, { label: string; hint: string; examples: string[] }> = {
+  ask: {
+    label: '問答',
+    hint: '用自然語言提問，回答只根據已上傳的文件，每句都附上來源；文件裡沒有的會直接說找不到。',
+    examples: ['不良品要在多久內移到隔離區？', 'PN-2002-B 的檢驗標準是什麼？', '新人報到要帶哪些證件？'],
+  },
+  agent: {
+    label: '助理',
+    hint: '除了查文件，還能查設備維修單、幫你開單；它自己決定要用哪些工具，每一步都會列出來。',
+    examples: [
+      'CNC-A01 現在有沒有還沒處理完的維修單？',
+      'CNC-A02 主軸有異音，依規定要怎麼處理？處理完幫我開維修單',
+      'PRS-C12 的維修單處理到哪了？',
+    ],
+  },
+}
 
 type Props = {
   turns: Turn[]
   isAsking: boolean
   hasDocuments: boolean
   selected: { turnId: number; number: number } | null
-  onAsk: (question: string) => void
+  onAsk: (request: { mode: Mode; question: string }) => void
   onSelect: (turnId: number, citation: Citation) => void
 }
 
 export function ChatPanel({ turns, isAsking, hasDocuments, selected, onAsk, onSelect }: Props) {
   const [question, setQuestion] = useState('')
+  const [mode, setMode] = useState<Mode>('ask')
   const endRef = useRef<HTMLDivElement>(null)
   const lastAnswer = turns.at(-1)?.answer
 
@@ -25,7 +42,7 @@ export function ChatPanel({ turns, isAsking, hasDocuments, selected, onAsk, onSe
   const submit = (text: string) => {
     const trimmed = text.trim()
     if (!trimmed || isAsking) return
-    onAsk(trimmed)
+    onAsk({ mode, question: trimmed })
     setQuestion('')
   }
 
@@ -35,10 +52,10 @@ export function ChatPanel({ turns, isAsking, hasDocuments, selected, onAsk, onSe
         {turns.length === 0 && (
           <div className="welcome">
             <h1>SOP 文件問答助理</h1>
-            <p>用自然語言提問，回答只根據已上傳的文件，每句都附上來源；文件裡沒有的會直接說找不到。</p>
+            <p>{MODES[mode].hint}</p>
             {hasDocuments && (
               <div className="examples">
-                {EXAMPLES.map((example) => (
+                {MODES[mode].examples.map((example) => (
                   <button key={example} type="button" onClick={() => submit(example)}>
                     {example}
                   </button>
@@ -51,8 +68,18 @@ export function ChatPanel({ turns, isAsking, hasDocuments, selected, onAsk, onSe
           <article key={turn.id} className="turn">
             <p className="question">{turn.question}</p>
             <div className={`answer ${turn.status}`}>
+              {turn.steps.length > 0 && (
+                <ol className="steps">
+                  {turn.steps.map((step, i) => (
+                    <li key={i} className={step.isError ? 'failed' : undefined}>
+                      <span className="action">{describeStep(step)}</span>
+                      <span className="result">{step.summary}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
               {turn.answer === '' && turn.status === 'streaming' ? (
-                <span className="thinking">查找文件中…</span>
+                <span className="thinking">{turn.steps.length > 0 ? '整理回答中…' : '查找文件中…'}</span>
               ) : (
                 <AnswerText
                   answer={turn.answer}
@@ -88,6 +115,21 @@ export function ChatPanel({ turns, isAsking, hasDocuments, selected, onAsk, onSe
           submit(question)
         }}
       >
+        <div className="modes" role="radiogroup" aria-label="模式">
+          {(Object.keys(MODES) as Mode[]).map((key) => (
+            <button
+              key={key}
+              type="button"
+              role="radio"
+              aria-checked={mode === key}
+              className={mode === key ? 'active' : undefined}
+              disabled={isAsking}
+              onClick={() => setMode(key)}
+            >
+              {MODES[key].label}
+            </button>
+          ))}
+        </div>
         <textarea
           value={question}
           placeholder={hasDocuments ? '輸入問題，Enter 送出、Shift+Enter 換行' : '請先上傳文件'}

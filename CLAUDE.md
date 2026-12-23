@@ -1,6 +1,6 @@
 # sop-rag-assistant
 
-SOP 文件問答助理：上傳 PDF／Excel／Word／Markdown，以自然語言提問，Claude 回答並附引用來源。公開作品。
+SOP 文件問答助理：上傳 PDF／Excel／Word／Markdown，以自然語言提問，Claude 回答並附引用來源；助理模式可用工具查維修單、開單，同一組工具也以 MCP server 開放。公開作品。
 
 **完整規格、技術選型理由與兩週里程碑見 `docs/spec.md`，開工前先讀。**
 
@@ -26,6 +26,8 @@ uv run ruff format . && uv run ruff check .
 uv run uvicorn sop_rag.api.main:app --reload --port 8080   # 這台 Windows 的 8000 埠被系統保留，改用 8080
 uv run python scripts/make_samples.py   # 重新產生 samples/ 的虛構 PDF／Word／Excel（Markdown 是手寫的）
 uv run python scripts/evaluate.py       # 評估檢索品質（純向量 vs 混合），寫入 eval/results.md；--llm 另外用 Claude 實際回答
+uv run python scripts/evaluate_agent.py # 評估助理模式（工具選擇、不該開單的情況），寫入 eval/agent_results.md；需要 API 金鑰
+uv run python -m sop_rag.mcp_server     # MCP server（stdio），工具與 /agent 共用
 
 cd frontend
 npm install
@@ -41,6 +43,7 @@ npm run build && npm run lint
 
 - 核心邏輯（`backend/src/sop_rag/domain/`）全部是純函式，不碰 I/O；資料庫、模型、Claude API 都放在 `adapters/`，由 `services/` 編排。
 - 測試以 `domain/` 與 `parsers/` 的純函式為主，不需要 mock。
+- 助理的工具：規格放 `domain/tools.py`、實作放 `services/tools.py`，`/agent` 與 MCP server 共用；模型給的引數一律先驗證，寫入類工具的限制寫在程式或資料庫，不只寫在 prompt。
 - 前端：不能用 React 狀態的純邏輯放 `frontend/src/lib/`（附 vitest 測試）；呼叫後端集中在 `src/api.ts`。
 - 兩個以上參數一律用具名參數（Python 用 keyword-only，`def f(*, a, b)`）。
 - 只在複雜邏輯加註解，註解寫「為什麼」，用正體中文；README 也用正體中文。

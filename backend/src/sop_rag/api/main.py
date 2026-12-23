@@ -12,6 +12,13 @@ from sop_rag.adapters.document_store import StoredDocument
 from sop_rag.config import get_settings
 from sop_rag.domain.prompting import Citation
 from sop_rag.parsers import UnsupportedFormatError
+from sop_rag.services.agent import (
+    AgentChat,
+    AgentEvent,
+    AgentToolStep,
+    build_agent_chat,
+    run_agent,
+)
 from sop_rag.services.answering import AnswerCitations, AnswerDelta, answer_question
 from sop_rag.services.generation import Generator, build_generator
 from sop_rag.services.ingestion import (
@@ -20,6 +27,7 @@ from sop_rag.services.ingestion import (
     clean_filename,
     ingest_document,
 )
+from sop_rag.services.tools import build_executor
 
 app = FastAPI(title="SOP 文件問答助理")
 
@@ -48,6 +56,10 @@ def get_embedder() -> Embedder:
 
 def get_generator() -> Generator:
     return build_generator(get_settings())
+
+
+def get_agent_chat() -> AgentChat:
+    return build_agent_chat(get_settings())
 
 
 Conn = Annotated[psycopg.Connection, Depends(get_conn)]
@@ -132,11 +144,41 @@ def ask(
         top_k=settings.retrieval_top_k,
         min_score=settings.min_relevance_score,
     )
+    # 端點本身要是 generator，FastAPI 才會當成 SSE 串流處理
+    yield from _as_sse(events)
+
+
+@app.post("/agent", response_class=EventSourceResponse)
+def agent(
+    body: AskIn, conn: Conn, embed: Embed, chat: Annotated[AgentChat, Depends(get_agent_chat)]
+) -> Iterator[ServerSentEvent]:
+    """SSE：delta 與 tool（每呼叫完一個工具）交錯，最後一個 citations；出錯時送 error。"""
+    settings = get_settings()
+    execute = build_executor(
+        conn=conn,
+        embed=embed,
+        top_k=settings.retrieval_top_k,
+        min_score=settings.min_relevance_score,
+    )
+    yield from _as_sse(run_agent(question=body.question, chat=chat, execute=execute))
+
+
+def _as_sse(events: Iterator[AgentEvent]) -> Iterator[ServerSentEvent]:
     try:
         for event in events:
             match event:
                 case AnswerDelta(text=text):
                     yield ServerSentEvent(event="delta", data={"text": text})
+                case AgentToolStep(call=call, summary=summary, is_error=is_error):
+                    yield ServerSentEvent(
+                        event="tool",
+                        data={
+                            "name": call.name,
+                            "arguments": dict(call.arguments),
+                            "summary": summary,
+                            "is_error": is_error,
+                        },
+                    )
                 case AnswerCitations(citations=citations):
                     yield ServerSentEvent(
                         event="citations", data=[CitationOut.of(c).model_dump() for c in citations]
