@@ -3,10 +3,16 @@
 import pytest
 
 from sop_rag.adapters.llm import LlmError
+from sop_rag.domain.events import (
+    AgentToolStep,
+    AnswerCitations,
+    AnswerDelta,
+    LlmFinished,
+    LlmStarted,
+)
 from sop_rag.domain.retrieval import Hit
-from sop_rag.domain.tools import ModelTurn, ToolCall
-from sop_rag.services.agent import AgentChat, AgentToolStep, run_agent
-from sop_rag.services.answering import AnswerCitations, AnswerDelta
+from sop_rag.domain.tools import ModelTurn, TokenUsage, ToolCall
+from sop_rag.services.agent import AgentChat, run_agent
 from sop_rag.services.tools import ToolResult
 
 HIT = Hit(
@@ -21,6 +27,14 @@ SEARCH = ToolCall(id="c1", name="search_documents", arguments={"query": "主軸�
 CREATE = ToolCall(id="c2", name="create_work_order", arguments={"machine_id": "CNC-A02"})
 
 
+USAGE = TokenUsage(input_tokens=100, output_tokens=20)
+
+
+def visible(events):
+    """只留使用者看得到的事件，去掉給問答紀錄用的 LLM 呼叫起訖。"""
+    return [e for e in events if not isinstance(e, LlmStarted | LlmFinished)]
+
+
 def scripted_chat(turns):
     """每一輪照劇本送出（文字片段…, 工具呼叫）；順便記下每一輪看到的對話紀錄。"""
     remaining = iter(turns)
@@ -30,7 +44,7 @@ def scripted_chat(turns):
         seen.append(list(history))
         texts, calls = next(remaining)
         yield from texts
-        yield ModelTurn(tool_calls=tuple(calls), message=("assistant", calls))
+        yield ModelTurn(tool_calls=tuple(calls), message=("assistant", calls), usage=USAGE)
 
     def extend(*, history, turn, outcomes):
         return [*history, turn.message, ("results", [(o.content, o.is_error) for o in outcomes])]
@@ -49,13 +63,18 @@ def test_answers_directly_when_model_calls_no_tool():
 
     events = list(run_agent(question="嗨", chat=chat, execute=fake_execute))
 
-    assert events == [AnswerDelta("你好"), AnswerCitations([])]
+    assert events == [
+        LlmStarted(),
+        AnswerDelta("你好"),
+        LlmFinished(USAGE),
+        AnswerCitations([]),
+    ]
 
 
 def test_runs_tools_then_cites_what_the_search_found():
     chat, seen = scripted_chat([([], [SEARCH]), (["應立即停機 [1]。"], [])])
 
-    events = list(run_agent(question="主軸異音怎麼辦", chat=chat, execute=fake_execute))
+    events = visible(run_agent(question="主軸異音怎麼辦", chat=chat, execute=fake_execute))
 
     assert events[0] == AgentToolStep(call=SEARCH, summary="找到 1 個片段", is_error=False)
     assert events[1] == AnswerDelta("應立即停機 [1]。")

@@ -9,6 +9,7 @@ export const ROLE_LABELS: Record<string, string> = {
 
 export const CREATE_WORK_ORDERS = 'create_work_orders'
 export const MANAGE_DOCUMENTS = 'manage_documents'
+export const VIEW_USAGE = 'view_usage'
 
 export const can = (user: User, permission: string): boolean => user.permissions.includes(permission)
 

@@ -1,27 +1,41 @@
+import time
 from collections.abc import Callable, Iterator
-from datetime import datetime, timedelta, timezone
+from contextlib import ExitStack, closing
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
 
 import psycopg
-from fastapi import Depends, FastAPI, Form, HTTPException, Response, UploadFile, status
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, StringConstraints
 
-from sop_rag.adapters import db, document_store, embedding, llm
+from sop_rag.adapters import ask_logs, db, document_store, embedding, llm
 from sop_rag.adapters.document_store import StoredDocument
 from sop_rag.config import get_settings
+from sop_rag.domain.ask_log import (
+    AGENT,
+    ASK,
+    TAIWAN,
+    AskContext,
+    AskLog,
+    UsageSummary,
+    summarize_usage,
+    window_start,
+)
 from sop_rag.domain.auth import (
     CREATE_WORK_ORDERS,
     MANAGE_DOCUMENTS,
     PERMISSION_LABELS,
     ROLE_LABELS,
     ROLE_PERMISSIONS,
+    VIEW_USAGE,
     InvalidAudienceError,
     User,
     can,
     document_audience,
 )
+from sop_rag.domain.events import AgentToolStep, AnswerCitations, AnswerDelta, AnswerEvent
 from sop_rag.domain.prompting import Citation
 from sop_rag.domain.work_orders import (
     InvalidWorkOrderError,
@@ -31,16 +45,11 @@ from sop_rag.domain.work_orders import (
 )
 from sop_rag.parsers import UnsupportedFormatError
 from sop_rag.services import auth
-from sop_rag.services.agent import (
-    AgentChat,
-    AgentEvent,
-    AgentToolStep,
-    build_agent_chat,
-    run_agent,
-)
-from sop_rag.services.answering import AnswerCitations, AnswerDelta, answer_question
+from sop_rag.services.agent import AgentChat, build_agent_chat, run_agent
+from sop_rag.services.answering import answer_question
 from sop_rag.services.aoi_reports import AoiReports, build_aoi_reports
-from sop_rag.services.generation import Generator, build_generator
+from sop_rag.services.ask_logging import AskLogSaver, build_ask_log_saver, with_ask_log
+from sop_rag.services.generation import Generator, build_generator, model_name
 from sop_rag.services.ingestion import (
     Embedder,
     InvalidDocumentError,
@@ -54,8 +63,6 @@ from sop_rag.services.work_orders import WorkOrderRejectedError, open_work_order
 app = FastAPI(title="SOP 文件問答助理")
 # auto_error=False：沒帶 token 時由我們自己回 401 與中文訊息
 bearer = HTTPBearer(auto_error=False)
-# 使用者說的「今天」「上週」是台灣日期，伺服器（容器）的時區通常是 UTC
-TAIWAN = timezone(timedelta(hours=8))
 
 
 def get_conn() -> Iterator[psycopg.Connection]:
@@ -105,6 +112,7 @@ def require(permission: str) -> Callable[[User], User]:
 
 DocumentManager = Annotated[User, Depends(require(MANAGE_DOCUMENTS))]
 OrderCreator = Annotated[User, Depends(require(CREATE_WORK_ORDERS))]
+UsageViewer = Annotated[User, Depends(require(VIEW_USAGE))]
 
 
 def get_embedder() -> Embedder:
@@ -136,6 +144,22 @@ def get_agent_chat(user: CurrentUser, aoi: Aoi) -> AgentChat:
     )
 
 
+def get_ask_log_saver() -> AskLogSaver:
+    return build_ask_log_saver(get_settings().database_url)
+
+
+def get_cleanup() -> Iterator[ExitStack]:
+    """回應結束時要收拾的東西，不論正常送完還是使用者中途斷線。
+
+    斷線時框架只是不再往下取串流，沒有人關掉產生器，要等垃圾回收才會發現；
+    在這裡明確關掉，中斷的問答才會馬上留下紀錄。
+    """
+    with ExitStack() as cleanup:
+        yield cleanup
+
+
+Cleanup = Annotated[ExitStack, Depends(get_cleanup)]
+SaveAskLog = Annotated[AskLogSaver, Depends(get_ask_log_saver)]
 Embed = Annotated[Embedder, Depends(get_embedder)]
 Rerank = Annotated[Reranker, Depends(get_reranker)]
 
@@ -322,6 +346,8 @@ def ask(
     rerank: Rerank,
     user: CurrentUser,
     generate: Annotated[Generator, Depends(get_generator)],
+    save_log: SaveAskLog,
+    cleanup: Cleanup,
 ) -> Iterator[ServerSentEvent]:
     """SSE：一連串 delta（回答文字），最後一個 citations（引用的切塊）；出錯時送 error。"""
     settings = get_settings()
@@ -336,7 +362,8 @@ def ask(
         min_score=settings.min_relevance_score,
     )
     # 端點本身要是 generator，FastAPI 才會當成 SSE 串流處理
-    yield from _as_sse(events)
+    logged = _logged(events=events, user=user, mode=ASK, question=body.question, save=save_log)
+    yield from _as_sse(cleanup.enter_context(closing(logged)))
 
 
 @app.post("/agent", response_class=EventSourceResponse)
@@ -348,6 +375,8 @@ def agent(
     user: CurrentUser,
     aoi: Aoi,
     chat: Annotated[AgentChat, Depends(get_agent_chat)],
+    save_log: SaveAskLog,
+    cleanup: Cleanup,
 ) -> Iterator[ServerSentEvent]:
     """SSE：delta 與 tool（每呼叫完一個工具）交錯，最後一個 citations；出錯時送 error。"""
     settings = get_settings()
@@ -361,14 +390,32 @@ def agent(
         top_k=settings.retrieval_top_k,
         min_score=settings.min_relevance_score,
     )
-    yield from _as_sse(run_agent(question=body.question, chat=chat, execute=execute))
+    events = run_agent(question=body.question, chat=chat, execute=execute)
+    logged = _logged(events=events, user=user, mode=AGENT, question=body.question, save=save_log)
+    yield from _as_sse(cleanup.enter_context(closing(logged)))
+
+
+def _logged(
+    *, events: Iterator[AnswerEvent], user: User, mode: str, question: str, save: AskLogSaver
+) -> Iterator[AnswerEvent]:
+    settings = get_settings()
+    context = AskContext(
+        asked_at=datetime.now(UTC),
+        username=user.username,
+        role=user.role,
+        mode=mode,
+        provider=settings.llm_provider,
+        model=model_name(settings),
+        question=question,
+    )
+    return with_ask_log(events=events, context=context, clock=time.monotonic, save=save)
 
 
 def _proposal(order: NewWorkOrder | None) -> dict[str, str] | None:
     return None if order is None else vars(order)
 
 
-def _as_sse(events: Iterator[AgentEvent]) -> Iterator[ServerSentEvent]:
+def _as_sse(events: Iterator[AnswerEvent]) -> Iterator[ServerSentEvent]:
     try:
         for event in events:
             match event:
@@ -394,3 +441,95 @@ def _as_sse(events: Iterator[AgentEvent]) -> Iterator[ServerSentEvent]:
     except llm.LlmError as error:
         # 串流已經開始，HTTP 狀態碼改不了，只能用事件告訴前端
         yield ServerSentEvent(event="error", data={"message": str(error)})
+
+
+class ToolUseOut(BaseModel):
+    name: str
+    is_error: bool
+
+
+class AskLogOut(BaseModel):
+    asked_at: datetime
+    username: str
+    role_label: str
+    mode: str
+    provider: str
+    model: str
+    question: str
+    status: str
+    error: str | None
+    total_ms: int
+    first_text_ms: int | None
+    llm_calls: int
+    tools: list[ToolUseOut]
+    input_tokens: int | None
+    output_tokens: int | None
+
+    @classmethod
+    def of(cls, log: AskLog) -> "AskLogOut":
+        return cls(
+            **{
+                **vars(log.context),
+                **vars(log),
+                "role_label": ROLE_LABELS[log.context.role],
+                "tools": [vars(tool) for tool in log.tools],
+            }
+        )
+
+
+class AskLogPageOut(BaseModel):
+    total: int
+    items: list[AskLogOut]
+
+
+@app.get("/ask-logs")
+def list_ask_logs(
+    conn: Conn,
+    _: UsageViewer,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> AskLogPageOut:
+    logs = ask_logs.find_page(conn=conn, limit=page_size, offset=(page - 1) * page_size)
+    return AskLogPageOut(total=ask_logs.count(conn), items=[AskLogOut.of(log) for log in logs])
+
+
+class ToolStatsOut(BaseModel):
+    name: str
+    calls: int
+    errors: int
+
+
+class DailyCountOut(BaseModel):
+    day: date
+    count: int
+
+
+class UsageSummaryOut(BaseModel):
+    total: int
+    not_found: int
+    errors: int
+    p50_ms: int | None
+    p95_ms: int | None
+    average_input_tokens: float | None
+    average_output_tokens: float | None
+    tools: list[ToolStatsOut]
+    daily: list[DailyCountOut]
+
+    @classmethod
+    def of(cls, summary: UsageSummary) -> "UsageSummaryOut":
+        return cls(
+            **{
+                **vars(summary),
+                "tools": [vars(tool) for tool in summary.tools],
+                "daily": [vars(day) for day in summary.daily],
+            }
+        )
+
+
+@app.get("/ask-logs/summary")
+def ask_log_summary(
+    conn: Conn, _: UsageViewer, days: Annotated[int, Query(ge=1, le=90)] = 7
+) -> UsageSummaryOut:
+    """最近幾天（含今天，台灣日期）的使用狀況。"""
+    since = window_start(now=datetime.now(UTC), days=days)
+    return UsageSummaryOut.of(summarize_usage(ask_logs.find_since(conn=conn, since=since)))

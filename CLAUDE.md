@@ -15,7 +15,7 @@ SOP 文件問答助理：上傳 PDF／Excel／Word／Markdown，以自然語言�
 ## 指令
 
 ```bash
-docker compose up -d --wait db          # 啟動 PostgreSQL（pgvector＋pg_trgm），第一次會跑 db/init.sql 建表
+docker compose up -d --wait db          # 啟動 PostgreSQL（pgvector＋pg_trgm），第一次會跑 db/init.sql 建表（改了要對既有的資料庫手動套用，或重建）
 docker compose down -v                  # 連同資料刪掉；改了 db/init.sql 後要這樣重建（也會刪掉 bge-m3 快取 volume）
 docker compose up -d --build            # 全套：db＋backend＋frontend，http://localhost:3000
 
@@ -47,6 +47,7 @@ npm run build && npm run lint
 - 助理的工具：規格放 `domain/tools.py`、實作放 `services/tools.py`，`/agent` 與 MCP server 共用；模型給的引數一律先驗證，寫入類工具的限制寫在程式或資料庫，不只寫在 prompt。`/agent` 的寫入工具只出草稿，使用者確認後才由一般的 API 寫入。
 - 權限：角色與權限的對照表在 `domain/auth.py`，新增權限改這張表，不要在路由或工具裡寫 `if role == ...`。文件的可見範圍一律在 SQL 過濾（`adapters/chunk_search.py` 的 `VISIBLE`），新增任何會讀切塊的查詢都要帶上。
 - AOI 報表：對方系統只透過 HTTP API 讀（`adapters/aoi.py`）；沒設 `AOI_BASE_URL` 時工具、提示、MCP 都不能出現報表相關內容。測試與評估一律用假的 `AoiReports`，不連真的系統。
+- 問答紀錄：`/ask` 與 `/agent` 的事件定義在 `domain/events.py`，紀錄由事件算出（`domain/ask_log.py`），不要在回答流程裡另外計時或寫紀錄。新增 LLM adapter 時要在最後送出 `TokenUsage`（或放進 `ModelTurn.usage`），拿不到的欄位給 `None`，不要估算。
 - 示範帳號 `staff`／`engineer`／`admin`，密碼是 `demo-` 加帳號；測試用 `tests/conftest.py` 的 `headers_for` 取得登入標頭。
 - 前端：不能用 React 狀態的純邏輯放 `frontend/src/lib/`（附 vitest 測試）；呼叫後端集中在 `src/api.ts`。
 - 兩個以上參數一律用具名參數（Python 用 keyword-only，`def f(*, a, b)`）。

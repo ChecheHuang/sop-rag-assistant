@@ -8,7 +8,7 @@ from google import genai
 from google.genai import errors, types
 
 from sop_rag.adapters.llm import LlmError, LlmRateLimitError
-from sop_rag.domain.tools import ModelTurn, ToolCall, ToolOutcome, ToolSpec
+from sop_rag.domain.tools import ModelTurn, TokenUsage, ToolCall, ToolOutcome, ToolSpec
 
 HTTP_UNAUTHORIZED = {401, 403}
 HTTP_TOO_MANY_REQUESTS = 429
@@ -21,8 +21,9 @@ def _client(api_key: str) -> genai.Client:
 
 def stream_answer(
     *, api_key: str | None, model: str, system: str, user_message: str
-) -> Iterator[str]:
+) -> Iterator[str | TokenUsage]:
     client = _ready_client(api_key)
+    usage = TokenUsage()
     with _translated_errors():
         for chunk in client.models.generate_content_stream(
             model=model,
@@ -33,9 +34,11 @@ def stream_answer(
                 thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
             ),
         ):
+            usage = _latest_usage(chunk=chunk, previous=usage)
             # 安全過濾或只有思考內容的片段沒有文字
             if chunk.text:
                 yield chunk.text
+    yield usage
 
 
 def start_chat(question: str) -> list[types.Content]:
@@ -66,10 +69,12 @@ def stream_turn(
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
     parts: list[types.Part] = []
+    usage = TokenUsage()
     with _translated_errors():
         for chunk in client.models.generate_content_stream(
             model=model, contents=list(history), config=config
         ):
+            usage = _latest_usage(chunk=chunk, previous=usage)
             for part in _parts(chunk):
                 parts.append(part)
                 if part.text and not part.thought:
@@ -83,7 +88,7 @@ def stream_turn(
         for part in parts
         if part.function_call
     )
-    yield ModelTurn(tool_calls=calls, message=types.Content(role="model", parts=parts))
+    yield ModelTurn(tool_calls=calls, message=types.Content(role="model", parts=parts), usage=usage)
 
 
 def extend_chat(*, history: Sequence, turn: ModelTurn, outcomes: Sequence[ToolOutcome]) -> list:
@@ -96,6 +101,22 @@ def extend_chat(*, history: Sequence, turn: ModelTurn, outcomes: Sequence[ToolOu
         for outcome in outcomes
     ]
     return [*history, turn.message, types.Content(role="user", parts=responses)]
+
+
+def _latest_usage(*, chunk: types.GenerateContentResponse, previous: TokenUsage) -> TokenUsage:
+    """Gemini 每一段都可能附上「到目前為止」的用量，最後一次才是總數，所以是取代而不是累加。"""
+    usage = chunk.usage_metadata
+    if usage is None:
+        return previous
+    # 思考用的 token 也算輸出計費，但 Gemini 分成兩個欄位；兩個都沒有才是沒拿到
+    outputs = [
+        count
+        for count in (usage.candidates_token_count, usage.thoughts_token_count)
+        if count is not None
+    ]
+    return TokenUsage(
+        input_tokens=usage.prompt_token_count, output_tokens=sum(outputs) if outputs else None
+    )
 
 
 def _parts(chunk: types.GenerateContentResponse) -> list[types.Part]:

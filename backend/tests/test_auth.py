@@ -12,6 +12,7 @@ from sop_rag.domain.auth import (
     ENGINEER,
     MANAGE_DOCUMENTS,
     STAFF,
+    VIEW_USAGE,
     InvalidAudienceError,
     can,
     document_audience,
@@ -39,6 +40,7 @@ def test_permissions_follow_the_role_table(staff, engineer, admin):
         True,
     ]
     assert roles_with(CREATE_WORK_ORDERS) == [ENGINEER, ADMIN]
+    assert roles_with(VIEW_USAGE) == [ADMIN]
 
 
 def test_document_audience_always_includes_admin_and_none_means_everyone():
@@ -166,7 +168,7 @@ def test_login_api_and_me():
         "display_name": "陳怡君",
         "role": "admin",
         "role_label": "文件管理員",
-        "permissions": ["create_work_orders", "manage_documents"],
+        "permissions": ["create_work_orders", "manage_documents", "view_usage"],
     }
 
 

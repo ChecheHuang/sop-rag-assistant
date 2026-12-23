@@ -47,6 +47,33 @@ CREATE TABLE chunks (
 CREATE INDEX chunks_embedding_hnsw ON chunks USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX chunks_content_trgm ON chunks USING gin (content gin_trgm_ops);
 
+-- 每次問答一筆，失敗的也記；管理員在「使用紀錄」查看
+CREATE TABLE ask_logs (
+    id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    asked_at      timestamptz NOT NULL,
+    username      text    NOT NULL REFERENCES users (username),
+    -- 提問當時的角色，之後調整角色不影響舊紀錄
+    role          text    NOT NULL,
+    mode          text    NOT NULL CHECK (mode IN ('ask', 'agent')),
+    provider      text    NOT NULL,
+    model         text    NOT NULL,
+    -- 照原文存，方便示範；真實環境要考慮遮罩與保存期限（問題裡可能有人名、客戶名）
+    question      text    NOT NULL,
+    status        text    NOT NULL CHECK (status IN ('answered', 'not_found', 'error')),
+    error         text,
+    total_ms      integer NOT NULL,
+    -- 到第一段文字的時間；一個字都沒回就失敗時是 NULL
+    first_text_ms integer,
+    llm_calls     integer NOT NULL,
+    -- 依呼叫順序：[{"name": "search_documents", "is_error": false}, …]
+    tools         jsonb   NOT NULL,
+    -- 供應商沒給就是 NULL，不估算
+    input_tokens  integer,
+    output_tokens integer
+);
+
+CREATE INDEX ask_logs_asked_at ON ask_logs (asked_at);
+
 -- 以下是助理模式的工具要查、要寫的廠內資料（虛構）：機台主檔與設備維修單（MF-11）
 
 CREATE TABLE machines (

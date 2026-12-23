@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { AUDIENCES, audienceLabel, can, MANAGE_DOCUMENTS } from '../lib/roles'
+import { AUDIENCES, audienceLabel, can, MANAGE_DOCUMENTS, VIEW_USAGE } from '../lib/roles'
 import type { DocumentInfo, User } from '../types'
 
 const ACCEPT = '.pdf,.docx,.xlsx,.md,.markdown,.txt'
@@ -21,12 +21,22 @@ type UploadStatus = {
 type Props = {
   user: User
   documents: DocumentInfo[]
+  isUsageOpen: boolean
+  onToggleUsage: () => void
   onLogout: () => void
   onUpload: (upload: { file: File; allowedRoles: string[] }) => Promise<void>
   onDelete: (document: DocumentInfo) => Promise<void>
 }
 
-export function DocumentPanel({ user, documents, onLogout, onUpload, onDelete }: Props) {
+export function DocumentPanel({
+  user,
+  documents,
+  isUsageOpen,
+  onToggleUsage,
+  onLogout,
+  onUpload,
+  onDelete,
+}: Props) {
   const canManage = can(user, MANAGE_DOCUMENTS)
   const [audienceIndex, setAudienceIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -60,9 +70,16 @@ export function DocumentPanel({ user, documents, onLogout, onUpload, onDelete }:
           <strong>{user.display_name}</strong>
           <span>{user.role_label}</span>
         </div>
-        <button type="button" onClick={onLogout}>
-          登出
-        </button>
+        <div className="user-actions">
+          {can(user, VIEW_USAGE) && (
+            <button type="button" onClick={onToggleUsage}>
+              {isUsageOpen ? '回到問答' : '使用紀錄'}
+            </button>
+          )}
+          <button type="button" onClick={onLogout}>
+            登出
+          </button>
+        </div>
       </div>
       <h2>文件</h2>
       {canManage && (

@@ -15,6 +15,7 @@ import { ChatPanel } from './components/ChatPanel'
 import { DocumentPanel } from './components/DocumentPanel'
 import { LoginPanel } from './components/LoginPanel'
 import { SourcePanel } from './components/SourcePanel'
+import { UsagePanel } from './components/UsagePanel'
 import { applyEvent, setConfirmation } from './lib/turns'
 import type { Citation, Confirmation, DocumentInfo, Mode, Turn, User } from './types'
 
@@ -24,6 +25,7 @@ export default function App() {
   // undefined：還在確認之前的登入有沒有效；null：沒登入
   const [user, setUser] = useState<User | null | undefined>(hasToken() ? undefined : null)
   const [documents, setDocuments] = useState<DocumentInfo[]>([])
+  const [isUsageOpen, setIsUsageOpen] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [turns, setTurns] = useState<Turn[]>([])
   const [selected, setSelected] = useState<{
@@ -37,6 +39,7 @@ export default function App() {
     setDocuments([])
     setTurns([])
     setSelected(null)
+    setIsUsageOpen(false)
     setLoadError(null)
   }
 
@@ -153,6 +156,8 @@ export default function App() {
       <DocumentPanel
         user={user}
         documents={documents}
+        isUsageOpen={isUsageOpen}
+        onToggleUsage={() => setIsUsageOpen((isOpen) => !isOpen)}
         onLogout={() => {
           clearToken()
           enter(null)
@@ -166,25 +171,31 @@ export default function App() {
           await refreshDocuments()
         }}
       />
-      <div className="center">
-        {loadError && <p className="banner">{loadError}</p>}
-        <ChatPanel
-          turns={turns}
-          isAsking={isAsking}
-          hasDocuments={documents.length > 0}
-          selected={
-            selected && {
-              turnId: selected.turnId,
-              number: selected.citation.number,
-            }
-          }
-          onAsk={ask}
-          onSelect={(turnId, citation) => setSelected({ turnId, citation })}
-          onConfirmDraft={openWorkOrder}
-          onCancelDraft={(target) => confirmDraft(target, { state: 'cancelled' })}
-        />
-      </div>
-      <SourcePanel citation={selected?.citation ?? null} onClose={() => setSelected(null)} />
+      {isUsageOpen ? (
+        <UsagePanel />
+      ) : (
+        <>
+          <div className="center">
+            {loadError && <p className="banner">{loadError}</p>}
+            <ChatPanel
+              turns={turns}
+              isAsking={isAsking}
+              hasDocuments={documents.length > 0}
+              selected={
+                selected && {
+                  turnId: selected.turnId,
+                  number: selected.citation.number,
+                }
+              }
+              onAsk={ask}
+              onSelect={(turnId, citation) => setSelected({ turnId, citation })}
+              onConfirmDraft={openWorkOrder}
+              onCancelDraft={(target) => confirmDraft(target, { state: 'cancelled' })}
+            />
+          </div>
+          <SourcePanel citation={selected?.citation ?? null} onClose={() => setSelected(null)} />
+        </>
+      )}
     </div>
   )
 }

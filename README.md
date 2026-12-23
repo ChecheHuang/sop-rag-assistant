@@ -19,6 +19,7 @@
 - **串接另一套系統的報表（選用）**：接上「AOI 不良品追蹤系統」的 HTTP API 後，助理多兩個唯讀工具，可以查良率與缺陷分布，再接著查 SOP 說明怎麼處理。沒設定位址就完全不出現。
 - **開單要人按確認**：助理只準備草稿，使用者在畫面上按「確認開單」才會寫入資料庫。
 - **登入與角色權限**：三種角色（一般同仁、設備工程師、文件管理員）決定誰能開單、誰能上傳刪除文件；文件可以限定角色，檢索時在 SQL 就濾掉看不到的，不靠 prompt。
+- **使用紀錄與監控**：每次問答（包含失敗與中途斷線）記一筆耗時、LLM 次數、工具成敗與 token 數；管理員可以看失敗率、p50／p95 與每一筆紀錄。
 - **MCP server**：同一組工具也以 MCP 開放，Claude Code、Claude Desktop 這類外部 agent 可以直接接上來用。
 
 ## 快速開始（Docker）
@@ -157,7 +158,7 @@ MCP 沒有登入畫面，一律以 `MCP_USERNAME`（預設 `engineer`）這個�
 |---|---|---|---|
 | `staff` | `demo-staff` | 一般同仁 | 查文件、查維修單 |
 | `engineer` | `demo-engineer` | 設備工程師 | 加上開維修單、看限閱文件 |
-| `admin` | `demo-admin` | 文件管理員 | 再加上傳與刪除文件、設定文件給誰看 |
+| `admin` | `demo-admin` | 文件管理員 | 再加上傳與刪除文件、設定文件給誰看、看使用紀錄 |
 
 用 `staff` 和 `engineer` 各問一次「維修費用超過多少錢要廠長核准？」就能看到差別：答案在限閱的《維修費用核決權限》裡，一般同仁會得到「文件中沒有相關資訊」。
 
@@ -166,6 +167,33 @@ MCP 沒有登入畫面，一律以 `MCP_USERNAME`（預設 `engineer`）這個�
 - **登入**：密碼用 scrypt 雜湊；登入後拿到簽章過的 token（JWT，HS256，8 小時），放在瀏覽器的 sessionStorage。token 裡只放帳號，角色每次請求都查資料庫，改角色才會立刻生效。
 - **簽章金鑰**：設 `AUTH_SECRET`；沒設的話每次啟動隨機產生一把（重啟後要重新登入）。不放寫死的預設值，因為這是公開的 repo，寫死等於任何人都能自己簽一張管理員的 token。
 - 示範帳號的密碼是公開的，正式使用要換掉，或改接公司的單一登入。
+
+## 使用紀錄與監控
+
+評估題庫回答「上線前夠不夠好」，使用紀錄回答「上線後實際怎麼樣」。每次問答（`/ask` 與 `/agent`）結束時在 `ask_logs` 寫一筆，失敗的、使用者中途關掉的也寫：
+
+| 記什麼 | 說明 |
+|---|---|
+| 誰、什麼時候、哪個模式 | 帳號、當時的角色、問答或助理 |
+| 供應商與模型 | 換模型前後可以比較 |
+| 問題 | 照原文存 |
+| 結果 | 已回答、找不到答案、失敗（附錯誤訊息）。「找不到答案」是看回答裡有沒有固定的拒答句、而且沒有引用，屬於近似判斷 |
+| 耗時 | 總耗時，以及到第一段文字的時間（使用者實際感受到的等待） |
+| LLM 呼叫次數、工具 | 助理用了幾輪、依序呼叫哪些工具、各自成功或失敗 |
+| 輸入與輸出 token | 供應商回報的數字；沒給、或有一次呼叫中途失敗就存 `NULL`，不估算 |
+
+**怎麼看**：用 `admin` 登入，按左上的「使用紀錄」，上面是最近 7 天的問答數、失敗率、找不到答案的比例、耗時 p50／p95 與平均 token，下面是每一筆紀錄。也可以直接呼叫 `GET /ask-logs` 與 `GET /ask-logs/summary?days=7`。
+
+- 寫紀錄失敗不影響回答，但會在後端的 log 留下錯誤。
+- p50／p95 不含失敗的問答：失敗的可能一開始就斷掉，混進來會讓延遲看起來變好。
+
+**限制**：
+
+- 沒有接 OpenTelemetry、Prometheus 這類監控系統，也沒有告警，要有人打開頁面看才會發現問題。
+- 紀錄存在同一個資料庫：資料庫掛掉時，那段時間的紀錄也沒了（只剩後端的 log）。
+- **問題原文沒有遮罩，也沒有保存期限**。這是示範；真實環境的問題可能帶有人名、客戶名，要先決定遮罩方式、保存多久、誰能看。
+- 彙總是把區間內的紀錄讀進程式再算，量大時要改在 SQL 算或先做每日彙總。
+- MCP server 的工具呼叫不經過 `/ask`、`/agent`，沒有記。
 
 ## 檢索品質評估
 
@@ -282,7 +310,7 @@ npm test
 
 API 文件：後端啟動後打開 <http://localhost:8080/docs>。
 
-`db/init.sql` 只在資料庫 volume 第一次建立時執行；拉到新版後少了 `machines`、`work_orders` 兩張表的話，用 `docker compose down -v` 重建（會清掉已上傳的文件）。
+`db/init.sql` 只在資料庫 volume 第一次建立時執行；拉到新版後少了 `machines`、`work_orders`、`ask_logs` 這些表的話，用 `docker compose down -v` 重建（會清掉已上傳的文件），或把 `db/init.sql` 裡缺的 `CREATE TABLE`、`CREATE INDEX` 手動執行一次。
 
 | 端點 | 說明 |
 |---|---|
@@ -291,6 +319,8 @@ API 文件：後端啟動後打開 <http://localhost:8080/docs>。
 | `DELETE /documents/{id}` | 刪除文件與其切塊 |
 | `POST /ask` | `{"question": "..."}`，回傳 SSE：`delta`（回答文字）→ `citations`（引用）；失敗時 `error` |
 | `POST /agent` | 助理模式，請求格式相同；SSE 多一種 `tool` 事件（每呼叫完一個工具送一次：工具名稱、引數、結果摘要、是否失敗） |
+| `GET /ask-logs` | 問答紀錄，新的在前；`page`、`page_size`（上限 100）。限文件管理員 |
+| `GET /ask-logs/summary` | 最近 `days` 天（預設 7，上限 90）的彙總。限文件管理員 |
 
 設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`／`ollama`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`RERANKER_MODEL`（重排序模型，預設不開）、`AUTH_SECRET`（簽登入 token 的金鑰）、`MCP_USERNAME`（MCP server 的身分，預設 `engineer`）、`AOI_BASE_URL`（AOI 系統的位址，預設空的＝沒接）、`AOI_USERNAME`／`AOI_PASSWORD`（AOI 的唯讀帳號，都空的＝不登入）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
 
@@ -301,7 +331,7 @@ backend/
   src/sop_rag/
     domain/       純函式：chunking、retrieval（RRF、門檻）、prompting、evaluation、
                   tools（工具規格）、work_orders（維修單驗證）、aoi_reports（報表查詢與呈現）、
-                  agent_evaluation
+                  agent_evaluation、events（回答過程的事件）、ask_log（問答紀錄與彙總）
     parsers/      PDF／Word／Excel／Markdown → 段落＋來源位置
     adapters/     資料庫、維修單、bge-m3、Claude／Gemini API、Ollama（地端）、AOI 系統的報表 API
     services/     匯入、檢索策略、選擇 LLM、回答、agent（助理迴圈）、tools（工具實作）
@@ -320,10 +350,10 @@ library/          讀書筆記（用自己的話改寫的重點整理，不是�
 
 - 不支援掃描檔 PDF（沒有 OCR），上傳時會提示沒有可擷取的文字。
 - 每個問題獨立回答，不支援多輪追問。
-- 登入是示範等級：帳號寫在建表腳本裡、密碼公開，沒有註冊、改密碼、登入次數限制與稽核紀錄；正式使用要改接公司的單一登入。
+- 登入是示範等級：帳號寫在建表腳本裡、密碼公開，沒有註冊、改密碼、登入次數限制，也沒有登入與文件異動的稽核紀錄；正式使用要改接公司的單一登入。
 - token 放在 sessionStorage，頁面若有 XSS 就拿得走；要更嚴謹應改用 HttpOnly cookie 並處理 CSRF。
 - 維修單是這個專案自己的示範資料表，沒有串接真實的工單系統。
-- AOI 系統的登入是照約定的介面（`POST /api/auth/login`）寫的，那邊還沒做完，所以只對假伺服器測過，還沒有跟真的 AOI 系統實際連過。
+- 查 AOI 報表的用戶端只對照約定介面寫的假伺服器測過，還沒有跟真的 AOI 系統實際連過。
 - 評估題庫規模小（66 題、154 個切塊），數字用來比較策略差異，不代表大型文件庫的表現。
 - 重排序只在 CPU 上量過（每題 5～16 秒），沒有量過顯示卡上的速度，所以預設不開。
 

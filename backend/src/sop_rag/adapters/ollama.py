@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from urllib import error, request
 
 from sop_rag.adapters.llm import LlmError
-from sop_rag.domain.tools import ModelTurn, ToolCall, ToolOutcome, ToolSpec
+from sop_rag.domain.tools import ModelTurn, TokenUsage, ToolCall, ToolOutcome, ToolSpec
 
 HTTP_NOT_FOUND = 404
 # 第一次呼叫要把幾 GB 的模型載入記憶體，沒有顯示卡時更久；逾時是「等下一段輸出」的上限
@@ -19,12 +19,16 @@ READ_TIMEOUT_SECONDS = 300
 TEMPERATURE = 0.1
 
 
-def stream_answer(*, base_url: str, model: str, system: str, user_message: str) -> Iterator[str]:
+def stream_answer(
+    *, base_url: str, model: str, system: str, user_message: str
+) -> Iterator[str | TokenUsage]:
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user_message}]
     for chunk in _chat(base_url=base_url, model=model, messages=messages, tools=()):
         text = chunk.get("message", {}).get("content")
         if text:
             yield text
+        if chunk.get("done"):
+            yield _usage(chunk)
 
 
 def start_chat(question: str) -> list[dict]:
@@ -43,10 +47,13 @@ def stream_turn(
     messages = [{"role": "system", "content": system}, *history]
     texts: list[str] = []
     raw_calls: list[Mapping] = []
+    usage = TokenUsage()
     for chunk in _chat(base_url=base_url, model=model, messages=messages, tools=tools):
         message = chunk.get("message", {})
         raw_calls.extend(message.get("tool_calls") or [])
         texts.append(message.get("content") or "")
+        if chunk.get("done"):
+            usage = _usage(chunk)
     text = "".join(texts)
     if not raw_calls:
         raw_calls = leaked_tool_calls(text, known={t.name for t in tools})
@@ -65,6 +72,7 @@ def stream_turn(
     yield ModelTurn(
         tool_calls=calls,
         message={"role": "assistant", "content": text, "tool_calls": raw_calls},
+        usage=usage,
     )
 
 
@@ -90,6 +98,14 @@ def leaked_tool_calls(text: str, *, known: Set[str]) -> list[Mapping]:
         for c in candidates
         if isinstance(c, dict) and c.get("name") in known
     ]
+
+
+def _usage(last_chunk: Mapping) -> TokenUsage:
+    # 只有最後一段（done）帶用量；沒給的欄位維持 None
+    return TokenUsage(
+        input_tokens=last_chunk.get("prompt_eval_count"),
+        output_tokens=last_chunk.get("eval_count"),
+    )
 
 
 def _decoded(decoder: json.JSONDecoder, text: str) -> object:

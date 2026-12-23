@@ -17,12 +17,17 @@ ROLE_LABELS = {STAFF: "一般同仁", ENGINEER: "設備工程師", ADMIN: "文�
 # 查文件、查維修單是所有登入者都能做的事，不必列成權限
 CREATE_WORK_ORDERS = "create_work_orders"
 MANAGE_DOCUMENTS = "manage_documents"
-PERMISSION_LABELS = {CREATE_WORK_ORDERS: "開維修單", MANAGE_DOCUMENTS: "上傳與刪除文件"}
+VIEW_USAGE = "view_usage"
+PERMISSION_LABELS = {
+    CREATE_WORK_ORDERS: "開維修單",
+    MANAGE_DOCUMENTS: "上傳與刪除文件",
+    VIEW_USAGE: "查看使用紀錄",
+}
 
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     STAFF: frozenset(),
     ENGINEER: frozenset({CREATE_WORK_ORDERS}),
-    ADMIN: frozenset({CREATE_WORK_ORDERS, MANAGE_DOCUMENTS}),
+    ADMIN: frozenset({CREATE_WORK_ORDERS, MANAGE_DOCUMENTS, VIEW_USAGE}),
 }
 
 # scrypt 的成本參數（OWASP 建議的最低組合之一）；調高要連同資料庫裡的雜湊一起重算

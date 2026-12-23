@@ -1,27 +1,21 @@
 """回答問題：向量化問題 → 混合檢索 → 門檻判斷 → Claude 串流回答 → 對應引用。"""
 
 from collections.abc import Iterator
-from dataclasses import dataclass
 
 import psycopg
 
-from sop_rag.domain.prompting import NO_ANSWER, Citation, build_user_message, citations_for
+from sop_rag.domain.events import (
+    AnswerCitations,
+    AnswerDelta,
+    AnswerEvent,
+    LlmFinished,
+    LlmStarted,
+)
+from sop_rag.domain.prompting import NO_ANSWER, build_user_message, citations_for
+from sop_rag.domain.tools import TokenUsage
 from sop_rag.services.generation import Generator
 from sop_rag.services.ingestion import Embedder
 from sop_rag.services.retrieval import Reranker, find_relevant_hits
-
-
-@dataclass(frozen=True)
-class AnswerDelta:
-    text: str
-
-
-@dataclass(frozen=True)
-class AnswerCitations:
-    citations: list[Citation]
-
-
-AnswerEvent = AnswerDelta | AnswerCitations
 
 
 def answer_question(
@@ -50,7 +44,11 @@ def answer_question(
         yield AnswerCitations([])
         return
     parts: list[str] = []
-    for text in generate(build_user_message(question=question, hits=hits)):
-        parts.append(text)
-        yield AnswerDelta(text)
+    yield LlmStarted()
+    for item in generate(build_user_message(question=question, hits=hits)):
+        if isinstance(item, TokenUsage):
+            yield LlmFinished(item)
+        else:
+            parts.append(item)
+            yield AnswerDelta(item)
     yield AnswerCitations(citations_for(answer="".join(parts), hits=hits))

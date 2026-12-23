@@ -72,3 +72,36 @@ export type Turn = {
   status: 'streaming' | 'done' | 'error'
   error?: string
 }
+
+/** 一次問答的紀錄；token 供應商沒回報時是 null */
+export type AskLog = {
+  asked_at: string
+  username: string
+  role_label: string
+  mode: Mode
+  provider: string
+  model: string
+  question: string
+  status: 'answered' | 'not_found' | 'error'
+  error: string | null
+  total_ms: number
+  first_text_ms: number | null
+  llm_calls: number
+  tools: { name: string; is_error: boolean }[]
+  input_tokens: number | null
+  output_tokens: number | null
+}
+
+export type AskLogPage = { total: number; items: AskLog[] }
+
+export type UsageSummary = {
+  total: number
+  not_found: number
+  errors: number
+  p50_ms: number | null
+  p95_ms: number | null
+  average_input_tokens: number | null
+  average_output_tokens: number | null
+  tools: { name: string; calls: number; errors: number }[]
+  daily: { day: string; count: number }[]
+}

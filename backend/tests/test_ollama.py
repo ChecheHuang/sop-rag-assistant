@@ -6,7 +6,7 @@ import pytest
 
 from sop_rag.adapters import ollama
 from sop_rag.adapters.llm import LlmError
-from sop_rag.domain.tools import TOOL_SPECS, ModelTurn, ToolCall, ToolOutcome
+from sop_rag.domain.tools import TOOL_SPECS, ModelTurn, TokenUsage, ToolCall, ToolOutcome
 
 
 @pytest.fixture
@@ -37,7 +37,12 @@ def test_stream_answer_yields_text_pieces_and_sends_system_prompt(fake_ollama):
     fake_ollama["lines"] = [
         {"message": {"role": "assistant", "content": "不良品"}},
         {"message": {"role": "assistant", "content": "要隔離 [1]"}},
-        {"message": {"role": "assistant", "content": ""}, "done": True},
+        {
+            "message": {"role": "assistant", "content": ""},
+            "done": True,
+            "prompt_eval_count": 120,
+            "eval_count": 8,
+        },
     ]
 
     pieces = list(
@@ -46,7 +51,11 @@ def test_stream_answer_yields_text_pieces_and_sends_system_prompt(fake_ollama):
         )
     )
 
-    assert pieces == ["不良品", "要隔離 [1]"]
+    assert pieces == [
+        "不良品",
+        "要隔離 [1]",
+        TokenUsage(input_tokens=120, output_tokens=8),
+    ]
     (sent,) = fake_ollama["requests"]
     assert sent["messages"] == [
         {"role": "system", "content": "規則"},
@@ -81,6 +90,8 @@ def test_stream_turn_collects_tool_calls_and_numbers_them(fake_ollama):
 
     assert texts == ["我查一下"]
     assert isinstance(turn, ModelTurn)
+    # Ollama 沒給用量時不估算
+    assert turn.usage == TokenUsage(input_tokens=None, output_tokens=None)
     assert [(c.id, c.name, dict(c.arguments)) for c in turn.tool_calls] == [
         ("call_0", "find_work_orders", {"status": "open"}),
         ("call_1", "search_documents", {"query": "保養"}),

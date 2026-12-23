@@ -710,3 +710,133 @@ button.cite:hover,
 .draft-status:empty {
   display: none;
 }
+
+/* 使用紀錄 */
+.user-bar .user-actions {
+  flex-direction: row;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+/* 紀錄表欄位多，連右邊的原文欄一起佔用 */
+.usage {
+  grid-column: 2 / -1;
+  min-width: 0;
+  padding: 24px;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.stats div {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.stats dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.stats dd {
+  margin: 0;
+  font-size: 1.3rem;
+  font-weight: 600;
+}
+
+.usage-note {
+  margin: 8px 0 20px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.usage-tables {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 32px;
+  margin-bottom: 28px;
+}
+
+.usage-logs {
+  overflow-x: auto;
+}
+
+.usage table {
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.usage caption {
+  padding-bottom: 6px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.usage th,
+.usage td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.usage th {
+  color: var(--muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.usage .number {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.usage .nowrap {
+  white-space: nowrap;
+}
+
+.usage .question-text {
+  min-width: 220px;
+}
+
+.usage .failed {
+  color: var(--danger);
+}
+
+.usage .reason {
+  display: block;
+  min-width: 160px;
+  color: var(--muted);
+}
+
+.pages {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  font-size: 0.85rem;
+}
+
+.pages button {
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.pages button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (max-width: 700px) {
+  .usage {
+    grid-column: 1;
+  }
+}

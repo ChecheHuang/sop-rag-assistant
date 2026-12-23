@@ -7,10 +7,16 @@ from fastapi.testclient import TestClient
 
 from sop_rag.adapters import db, llm
 from sop_rag.adapters.embedding import EMBEDDING_DIMENSIONS
-from sop_rag.api.main import app, get_agent_chat, get_embedder, get_generator
+from sop_rag.api.main import (
+    app,
+    get_agent_chat,
+    get_ask_log_saver,
+    get_embedder,
+    get_generator,
+)
 from sop_rag.config import get_settings
 from sop_rag.domain.prompting import NO_ANSWER
-from sop_rag.domain.tools import ModelTurn, ToolCall
+from sop_rag.domain.tools import ModelTurn, TokenUsage, ToolCall
 from sop_rag.services.agent import AgentChat
 
 pytestmark = pytest.mark.db
@@ -36,20 +42,25 @@ def parse_sse(body: str) -> list[tuple[str, object]]:
 @pytest.fixture
 def client(admin, headers_for):
     prompts = []
+    logs = []
 
     def fake_generate(user_message):
         prompts.append(user_message)
         yield "每 500 小時"
         yield "更換潤滑油 [1]。"
+        yield TokenUsage(input_tokens=300, output_tokens=15)
 
     app.dependency_overrides[get_embedder] = lambda: fake_embed
     app.dependency_overrides[get_generator] = lambda: fake_generate
+    # 問答紀錄收在清單裡，不寫進開發用的資料庫；真的寫入由 test_ask_logs_api.py 測
+    app.dependency_overrides[get_ask_log_saver] = lambda: logs.append
     test_client = TestClient(app, headers=headers_for(admin))
     test_client.post(
         "/documents",
         files={"file": (PREFIX + "保養.md", "# 保養\n\n潤滑油每 500 小時更換".encode())},
     )
     test_client.prompts = prompts
+    test_client.logs = logs
     yield test_client
     app.dependency_overrides.clear()
     with db.connect(get_settings().database_url) as conn:
@@ -76,6 +87,18 @@ def test_answer_streams_deltas_then_citations(client):
     assert citations[0]["location"] == "保養"
     assert "潤滑油每 500 小時更換" in citations[0]["content"]
     assert "潤滑油多久換？" in client.prompts[0]
+    (log,) = client.logs
+    assert (log.context.username, log.context.mode, log.context.question) == (
+        "admin",
+        "ask",
+        "潤滑油多久換？",
+    )
+    assert (log.status, log.llm_calls, log.input_tokens, log.output_tokens) == (
+        "answered",
+        1,
+        300,
+        15,
+    )
 
 
 def test_unrelated_question_answers_no_answer_without_calling_llm(client):
@@ -83,6 +106,8 @@ def test_unrelated_question_answers_no_answer_without_calling_llm(client):
 
     assert events == [("delta", {"text": NO_ANSWER}), ("citations", [])]
     assert client.prompts == []
+    (log,) = client.logs
+    assert (log.status, log.llm_calls, log.input_tokens) == ("not_found", 0, 0)
 
 
 def test_llm_failure_is_sent_as_error_event(client):
@@ -95,6 +120,9 @@ def test_llm_failure_is_sent_as_error_event(client):
     events = ask(client, "潤滑油多久換？")
 
     assert events == [("error", {"message": "Claude API 金鑰無效或未設定（ANTHROPIC_API_KEY）"})]
+    (log,) = client.logs
+    assert (log.status, log.error) == ("error", "Claude API 金鑰無效或未設定（ANTHROPIC_API_KEY）")
+    assert (log.first_text_ms, log.input_tokens) == (None, None)
 
 
 @pytest.mark.parametrize("question", ["", "   ", "字" * 1001])
@@ -128,6 +156,9 @@ def test_agent_streams_tool_steps_between_text_and_ends_with_citations(client):
         "proposal": None,
     }
     assert events[2][1][0]["filename"] == PREFIX + "保養.md"
+    (log,) = client.logs
+    assert (log.context.mode, log.llm_calls) == ("agent", 2)
+    assert [(tool.name, tool.is_error) for tool in log.tools] == [("search_documents", False)]
 
 
 def scripted_chat(*turns):

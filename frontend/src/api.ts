@@ -1,5 +1,14 @@
 import { parseSseBuffer, toAnswerEvent } from './lib/sse'
-import type { AnswerEvent, DocumentInfo, Mode, User, WorkOrder, WorkOrderDraft } from './types'
+import type {
+  AnswerEvent,
+  AskLogPage,
+  DocumentInfo,
+  Mode,
+  UsageSummary,
+  User,
+  WorkOrder,
+  WorkOrderDraft,
+} from './types'
 
 const BASE = '/api'
 // 放 sessionStorage：重新整理不必重新登入，關掉分頁就失效
@@ -74,6 +83,12 @@ export const deleteDocument = async (id: number): Promise<void> => {
 /** 使用者按下確認後才呼叫：維修單只有這裡會真的建立 */
 export const createWorkOrder = async (draft: WorkOrderDraft): Promise<WorkOrder> =>
   (await postJson('/work-orders', draft)).json()
+
+export const usageSummary = async (days: number): Promise<UsageSummary> =>
+  (await request(`/ask-logs/summary?days=${days}`)).json()
+
+export const listAskLogs = async ({ page, pageSize }: { page: number; pageSize: number }): Promise<AskLogPage> =>
+  (await request(`/ask-logs?page=${page}&page_size=${pageSize}`)).json()
 
 /** EventSource 只能 GET，問題要用 POST 送，所以自己讀 fetch 的串流再切 SSE 事件。 */
 export const askQuestion = async ({

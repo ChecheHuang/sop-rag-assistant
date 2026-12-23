@@ -7,11 +7,17 @@ from datetime import date
 from sop_rag.adapters.llm import LlmError
 from sop_rag.config import Settings
 from sop_rag.domain.auth import User
+from sop_rag.domain.events import (
+    AgentToolStep,
+    AnswerCitations,
+    AnswerDelta,
+    AnswerEvent,
+    LlmFinished,
+    LlmStarted,
+)
 from sop_rag.domain.prompting import agent_system_prompt, citations_for
 from sop_rag.domain.retrieval import Hit
-from sop_rag.domain.tools import ModelTurn, ToolCall, ToolOutcome, ToolSpec, tools_for
-from sop_rag.domain.work_orders import NewWorkOrder
-from sop_rag.services.answering import AnswerCitations, AnswerDelta
+from sop_rag.domain.tools import ModelTurn, ToolOutcome, ToolSpec, tools_for
 from sop_rag.services.generation import PROVIDERS
 from sop_rag.services.tools import ToolExecutor
 
@@ -26,18 +32,6 @@ class AgentChat:
     start: Callable[[str], list]
     stream_turn: Callable[[Sequence], Iterator[str | ModelTurn]]
     extend: Callable[..., list]
-
-
-@dataclass(frozen=True)
-class AgentToolStep:
-    call: ToolCall
-    summary: str
-    is_error: bool
-    # 等使用者確認的維修單草稿；畫面依它顯示「確認開單」
-    proposal: NewWorkOrder | None = None
-
-
-AgentEvent = AnswerDelta | AgentToolStep | AnswerCitations
 
 
 def build_agent_chat(
@@ -62,12 +56,13 @@ def build_agent_chat(
 
 def run_agent(
     *, question: str, chat: AgentChat, execute: ToolExecutor, max_turns: int = MAX_TURNS
-) -> Iterator[AgentEvent]:
+) -> Iterator[AnswerEvent]:
     history = chat.start(question)
     hits: Sequence[Hit] = []
     answer: list[str] = []
     for _ in range(max_turns):
         turn = None
+        yield LlmStarted()
         for item in chat.stream_turn(history):
             if isinstance(item, ModelTurn):
                 turn = item
@@ -76,6 +71,7 @@ def run_agent(
                 yield AnswerDelta(item)
         if turn is None:
             raise LlmError("模型沒有回應，請再試一次")
+        yield LlmFinished(turn.usage)
         if not turn.tool_calls:
             yield AnswerCitations(citations_for(answer="".join(answer), hits=hits))
             return

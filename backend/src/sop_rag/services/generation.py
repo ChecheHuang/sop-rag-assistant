@@ -5,8 +5,10 @@ from collections.abc import Callable, Iterator
 from sop_rag.adapters import claude, gemini, ollama
 from sop_rag.config import Settings
 from sop_rag.domain.prompting import SYSTEM_PROMPT
+from sop_rag.domain.tools import TokenUsage
 
-Generator = Callable[[str], Iterator[str]]
+# 逐段送出文字，最後送出這次的 token 用量
+Generator = Callable[[str], Iterator[str | TokenUsage]]
 
 # 供應商 → (adapter, 從設定取出這家的連線參數)；新增供應商只要在這裡加一列。
 # 雲端的兩家靠金鑰，地端的 Ollama 靠位址，所以連線參數各家不同，原樣傳給 adapter

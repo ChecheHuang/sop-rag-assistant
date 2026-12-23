@@ -7,7 +7,7 @@ from functools import lru_cache
 import anthropic
 
 from sop_rag.adapters.llm import LlmError, LlmRateLimitError
-from sop_rag.domain.tools import ModelTurn, ToolCall, ToolOutcome, ToolSpec
+from sop_rag.domain.tools import ModelTurn, TokenUsage, ToolCall, ToolOutcome, ToolSpec
 
 MAX_TOKENS = 8000
 
@@ -20,7 +20,7 @@ def _client(api_key: str | None) -> anthropic.Anthropic:
 
 def stream_answer(
     *, api_key: str | None, model: str, system: str, user_message: str
-) -> Iterator[str]:
+) -> Iterator[str | TokenUsage]:
     client = _ready_client(api_key)
     with (
         _translated_errors(),
@@ -34,8 +34,10 @@ def stream_answer(
         ) as stream,
     ):
         yield from stream.text_stream
-        if stream.get_final_message().stop_reason == "refusal":
+        message = stream.get_final_message()
+        if message.stop_reason == "refusal":
             raise LlmError("模型拒絕回答這個問題")
+        yield _usage(message)
 
 
 def start_chat(question: str) -> list[dict]:
@@ -77,7 +79,11 @@ def stream_turn(
         if message.stop_reason == "tool_use"
         else ()
     )
-    yield ModelTurn(tool_calls=calls, message={"role": "assistant", "content": message.content})
+    yield ModelTurn(
+        tool_calls=calls,
+        message={"role": "assistant", "content": message.content},
+        usage=_usage(message),
+    )
 
 
 def extend_chat(*, history: Sequence, turn: ModelTurn, outcomes: Sequence[ToolOutcome]) -> list:
@@ -92,6 +98,12 @@ def extend_chat(*, history: Sequence, turn: ModelTurn, outcomes: Sequence[ToolOu
         for outcome in outcomes
     ]
     return [*history, turn.message, {"role": "user", "content": results}]
+
+
+def _usage(message: anthropic.types.Message) -> TokenUsage:
+    return TokenUsage(
+        input_tokens=message.usage.input_tokens, output_tokens=message.usage.output_tokens
+    )
 
 
 def _ready_client(api_key: str | None) -> anthropic.Anthropic:

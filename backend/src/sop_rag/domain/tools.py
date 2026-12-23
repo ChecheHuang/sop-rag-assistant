@@ -39,6 +39,14 @@ class ToolOutcome:
 
 
 @dataclass(frozen=True)
+class TokenUsage:
+    """一次 LLM 呼叫用掉的 token；供應商沒給就是 None，不自己估算。"""
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
+@dataclass(frozen=True)
 class ModelTurn:
     """模型講完一輪：要呼叫哪些工具（空的代表回答完了），以及要接回對話紀錄的原始訊息。"""
 
@@ -46,6 +54,7 @@ class ModelTurn:
     # 各家 SDK 自己的訊息格式，原樣放回對話紀錄（Claude 的 thinking、Gemini 的 thought signature
     # 都在裡面，少了下一輪會被拒絕），所以這一層不解讀它
     message: object
+    usage: TokenUsage = TokenUsage()
 
 
 def _labels(labels: Mapping[str, str]) -> str:

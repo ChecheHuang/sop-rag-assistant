@@ -1,10 +1,13 @@
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
+from google.genai import types
 
+from sop_rag.adapters import gemini
 from sop_rag.adapters.llm import LlmError
 from sop_rag.config import Settings
-from sop_rag.domain.tools import TOOL_SPECS, ModelTurn, ToolCall, ToolOutcome
+from sop_rag.domain.tools import TOOL_SPECS, ModelTurn, TokenUsage, ToolCall, ToolOutcome
 from sop_rag.services.agent import build_agent_chat
 from sop_rag.services.generation import build_generator, model_name
 
@@ -74,3 +77,25 @@ def test_agent_chat_appends_model_turn_then_all_tool_results(provider, engineer)
     assert len(history) == 1
     assert extended[:2] == [history[0], "模型訊息"]
     assert len(extended) == 3
+
+
+def test_gemini_usage_keeps_the_latest_total_and_counts_thinking_as_output(monkeypatch):
+    def chunk(**usage):
+        metadata = types.GenerateContentResponseUsageMetadata(**usage) if usage else None
+        return types.GenerateContentResponse(usage_metadata=metadata)
+
+    chunks = [
+        chunk(prompt_token_count=100, thoughts_token_count=5),
+        chunk(prompt_token_count=100, candidates_token_count=20, thoughts_token_count=5),
+        chunk(),
+    ]
+
+    def fake_client(api_key):
+        models = SimpleNamespace(generate_content_stream=lambda **_: iter(chunks))
+        return SimpleNamespace(models=models)
+
+    monkeypatch.setattr(gemini, "_client", fake_client)
+
+    answer = gemini.stream_answer(api_key="測試", model="m", system="", user_message="問題")
+
+    assert list(answer) == [TokenUsage(input_tokens=100, output_tokens=25)]
