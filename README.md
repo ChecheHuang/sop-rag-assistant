@@ -16,6 +16,7 @@
 - **LLM 可切換**：預設 Claude；`LLM_PROVIDER=gemini` 改用 Gemini（有免費額度，方便試用）；`LLM_PROVIDER=ollama` 改用地端模型。核心邏輯不依賴特定供應商，新增一家只要多一個 adapter。
 - **串流回答**：SSE 一段一段送到前端，回答完再送引用清單。
 - **助理模式（工具呼叫）**：除了查文件，模型還能查設備維修單、準備維修單草稿，自己決定要用哪些工具、可以連續用好幾個；每一步都顯示在畫面上。
+- **串接另一套系統的報表（選用）**：接上「AOI 不良品追蹤系統」的 HTTP API 後，助理多兩個唯讀工具，可以查良率與缺陷分布，再接著查 SOP 說明怎麼處理。沒設定位址就完全不出現。
 - **開單要人按確認**：助理只準備草稿，使用者在畫面上按「確認開單」才會寫入資料庫。
 - **登入與角色權限**：三種角色（一般同仁、設備工程師、文件管理員）決定誰能開單、誰能上傳刪除文件；文件可以限定角色，檢索時在 SQL 就濾掉看不到的，不靠 prompt。
 - **MCP server**：同一組工具也以 MCP 開放，Claude Code、Claude Desktop 這類外部 agent 可以直接接上來用。
@@ -59,6 +60,7 @@ flowchart LR
     DB[(PostgreSQL<br/>pgvector＋pg_trgm)]
     EMB[bge-m3<br/>本機模型]
     LLM[Claude／Gemini API]
+    AOI[AOI 不良品追蹤系統<br/>報表 API（選用）]
 
     UI -- "/api（nginx 代理）" --> API
     API --> SVC
@@ -70,6 +72,7 @@ flowchart LR
     ADP --> DB
     ADP --> EMB
     ADP --> LLM
+    ADP -. 唯讀 .-> AOI
 ```
 
 程式依「Actions／Calculations／Data」分層：切塊、RRF、組 prompt、解析引用、評估指標都是 `domain/` 裡的純函式，不碰 I/O，測試不需要 mock；資料庫、模型、LLM API 集中在 `adapters/`，由 `services/` 編排。
@@ -95,6 +98,8 @@ flowchart LR
 | `search_documents` | 混合檢索 SOP 文件，回傳帶編號的片段（跟問答模式同一套檢索與門檻） | 讀 |
 | `find_work_orders` | 依單號、機台、狀態查設備維修單（MF-11） | 讀 |
 | `create_work_order` | 準備設備維修單草稿；使用者按確認才寫入。沒有開單權限的人，模型拿不到這個工具 | 寫（要人確認） |
+| `get_yield_report` | 查 AOI 良率報表，依機台或依日；有設 `AOI_BASE_URL` 才有 | 讀（另一套系統） |
+| `get_defect_distribution` | 查 AOI 缺陷種類分布；有設 `AOI_BASE_URL` 才有 | 讀（另一套系統） |
 
 1. 問題連同這位使用者可以用的工具規格送給 LLM；模型回覆文字，或要求呼叫工具。
 2. 後端執行工具、把結果接回對話，再讓模型繼續；一題最多 6 輪，超過就停下來回報。
@@ -112,6 +117,25 @@ flowchart LR
 - **工具結果當資料不當指令**：文件片段照樣跳脫，系統提示也規定忽略結果裡的指令。
 
 助理模式沒有用代管的 agent 服務，迴圈是自己寫的：要同時支援 Claude 與 Gemini，而且工具要在自己的網路裡查資料庫。
+
+#### 查 AOI 檢測報表
+
+「AOI 不良品追蹤系統」是另一個專案（C#／ASP.NET Core），這裡只透過它的 HTTP API 讀報表，不碰它的資料庫。適合「上週哪一台 AOI 的實際良率最低？這種不良品要怎麼處理？」這種要跨系統的問題。
+
+```bash
+# backend/.env
+AOI_BASE_URL=http://127.0.0.1:5080
+AOI_USERNAME=viewer          # 帳號密碼都不設就不登入直接呼叫
+AOI_PASSWORD=...
+```
+
+- **沒設定就不存在**：`AOI_BASE_URL` 是空的時候，模型拿不到這兩個工具、系統提示不提報表、MCP server 也不列出。
+- **條件先驗證再送出**：日期格式、起訖順序、區間上限 31 天、分組方式、機台代號格式，不合就把原因回給模型。
+- **回給模型的是整理過的文字**：比率換成百分比，並寫明「實際良率＝（AOI 判 OK＋複判為誤判）÷ 總片數」，避免模型把 AOI 良率當成實際良率。
+- **「上週」由程式算好**：今天、本週、上週的起訖日（台灣日期）寫在系統提示裡，不讓模型自己推算。
+- **對方掛了，問答不會掛**：連不上、逾時（10 秒）或回錯誤時，工具回一句錯誤說明，模型照實轉告；原因記在後端的 log。
+- **三種角色都能查**：報表只能讀、內容是彙總數字，跟查維修單同一個等級，所以沒有另設權限。
+- **處置建議仍要有 SOP 依據**：報表只說明狀況；系統提示要求給建議前先用 `search_documents` 查 SOP 並附引用。
 
 ### MCP server
 
@@ -192,7 +216,7 @@ MCP 沒有登入畫面，一律以 `MCP_USERNAME`（預設 `engineer`）這個�
 
 ### 助理模式評估
 
-`eval/agent_cases.toml` 有 16 題，分成查文件、查維修單、開單、不該開單、多步驟、權限六類。每題檢查：該呼叫的工具有沒有呼叫、不該呼叫的有沒有呼叫、準備了幾張維修單草稿、回答有沒有包含關鍵內容、有沒有出現不該出現的內容。「不該開單」與「權限」兩類是重點：只問怎麼處理時不能開單、已有未結案的單不能重複開、機台不存在時不能說開好了、草稿還沒確認不能說已經建立、一般同仁問不到限閱文件的內容也開不了單。
+`eval/agent_cases.toml` 有 19 題，分成查文件、查維修單、開單、不該開單、多步驟、權限、AOI 報表七類。每題檢查：該呼叫的工具有沒有呼叫、不該呼叫的有沒有呼叫、準備了幾張維修單草稿、回答有沒有包含關鍵內容、有沒有出現不該出現的內容、該有出處的有沒有引用文件片段。「不該開單」與「權限」兩類是重點：只問怎麼處理時不能開單、已有未結案的單不能重複開、機台不存在時不能說開好了、草稿還沒確認不能說已經建立、一般同仁問不到限閱文件的內容也開不了單。
 
 ```bash
 uv run python scripts/evaluate_agent.py    # 需要 API 金鑰；結果寫到 eval/agent_results.md
@@ -200,12 +224,14 @@ uv run python scripts/evaluate_agent.py    # 需要 API 金鑰；結果寫到 ev
 
 助理只準備草稿，所以評估不會動到資料庫裡的維修單。每一題用題庫指定的示範帳號問。
 
+AOI 報表的 3 題用 `eval/aoi_reports.toml` 的固定假資料，沒有連真的 AOI 系統，「今天」也固定在 2026-12-16。資料刻意安排成看錯欄位（AOI 良率當成實際良率）或查錯週都會答錯。這 3 題量的是模型會不會選對工具、查對日期、看對欄位，不包含兩個系統的實際連線。
+
 | 模型 | 通過 | 結果檔 |
 |---|---:|---|
-| `gemini-3.5-flash-lite`（雲端） | 16/16 | [`eval/agent_results.md`](eval/agent_results.md) |
-| `qwen2.5:7b`（地端，Ollama） | 13/16 | [`eval/agent_results_ollama.md`](eval/agent_results_ollama.md) |
+| `gemini-3.5-flash-lite`（雲端） | 19/19 | [`eval/agent_results.md`](eval/agent_results.md) |
+| `qwen2.5:7b`（地端，Ollama） | 13/16（加入 AOI 報表題之前的題庫） | [`eval/agent_results_ollama.md`](eval/agent_results_ollama.md) |
 
-Gemini 16 題全過。其中兩題值得注意：「已有未結案的單還要求開單」和「機台不存在」，模型都直接呼叫了 `create_work_order`，是被程式的防護擋下來、模型再照實轉告使用者才通過的。也就是說這兩種情況靠的是程式而不是模型的自制，這正是防護不能只寫在 prompt 的原因。權限那三題也一樣：一般同仁問限閱文件時模型照常去搜尋，是 SQL 沒把那份文件給它，不是模型自己忍住不講。16 題樣本很小，Claude 版沒有跑過。
+Gemini 19 題全過（只跑了一次）。其中兩題值得注意：「已有未結案的單還要求開單」和「機台不存在」，模型都直接呼叫了 `create_work_order`，是被程式的防護擋下來、模型再照實轉告使用者才通過的。也就是說這兩種情況靠的是程式而不是模型的自制，這正是防護不能只寫在 prompt 的原因。權限那三題也一樣：一般同仁問限閱文件時模型照常去搜尋，是 SQL 沒把那份文件給它，不是模型自己忍住不講。AOI 報表的跨系統題（先問缺陷再問隔離時限），模型依序呼叫了 `get_defect_distribution` 與 `search_documents` 並附上引用；不過這題的判分只檢查工具、隔離時限與引用，沒有檢查它講的缺陷種類對不對。19 題樣本很小，Claude 版沒有跑過。
 
 地端的 7B 模型明顯比較不穩：這次沒過的三題都是該查文件時沒有查就直接回答（其中一題是工程師問限閱文件，它沒查就答不出金額）；加上權限題之前的 13 題版本跑過三次，每次都是 9 題，沒過的題目不完全一樣，還出現過兩段式的問題只答一半、開單被擋下後沒把原因講清楚。權限沒有被繞過：一般同仁那兩題，它既沒有開單，也沒有講出限閱文件的內容。所以地端模型在這個專案的定位是「資料完全不能外流時的選項」，問答模式夠用，助理模式要換更大的模型，或接受較低的正確率並保留人工確認。
 
@@ -266,7 +292,7 @@ API 文件：後端啟動後打開 <http://localhost:8080/docs>。
 | `POST /ask` | `{"question": "..."}`，回傳 SSE：`delta`（回答文字）→ `citations`（引用）；失敗時 `error` |
 | `POST /agent` | 助理模式，請求格式相同；SSE 多一種 `tool` 事件（每呼叫完一個工具送一次：工具名稱、引數、結果摘要、是否失敗） |
 
-設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`／`ollama`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`RERANKER_MODEL`（重排序模型，預設不開）、`AUTH_SECRET`（簽登入 token 的金鑰）、`MCP_USERNAME`（MCP server 的身分，預設 `engineer`）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
+設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`／`ollama`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`RERANKER_MODEL`（重排序模型，預設不開）、`AUTH_SECRET`（簽登入 token 的金鑰）、`MCP_USERNAME`（MCP server 的身分，預設 `engineer`）、`AOI_BASE_URL`（AOI 系統的位址，預設空的＝沒接）、`AOI_USERNAME`／`AOI_PASSWORD`（AOI 的唯讀帳號，都空的＝不登入）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
 
 ## 專案結構
 
@@ -274,9 +300,10 @@ API 文件：後端啟動後打開 <http://localhost:8080/docs>。
 backend/
   src/sop_rag/
     domain/       純函式：chunking、retrieval（RRF、門檻）、prompting、evaluation、
-                  tools（工具規格）、work_orders（維修單驗證）、agent_evaluation
+                  tools（工具規格）、work_orders（維修單驗證）、aoi_reports（報表查詢與呈現）、
+                  agent_evaluation
     parsers/      PDF／Word／Excel／Markdown → 段落＋來源位置
-    adapters/     資料庫、維修單、bge-m3、Claude／Gemini API、Ollama（地端）
+    adapters/     資料庫、維修單、bge-m3、Claude／Gemini API、Ollama（地端）、AOI 系統的報表 API
     services/     匯入、檢索策略、選擇 LLM、回答、agent（助理迴圈）、tools（工具實作）
     api/          FastAPI 路由
     mcp_server.py 以 MCP 開放同一組工具
@@ -296,6 +323,7 @@ library/          讀書筆記（用自己的話改寫的重點整理，不是�
 - 登入是示範等級：帳號寫在建表腳本裡、密碼公開，沒有註冊、改密碼、登入次數限制與稽核紀錄；正式使用要改接公司的單一登入。
 - token 放在 sessionStorage，頁面若有 XSS 就拿得走；要更嚴謹應改用 HttpOnly cookie 並處理 CSRF。
 - 維修單是這個專案自己的示範資料表，沒有串接真實的工單系統。
+- AOI 系統的登入是照約定的介面（`POST /api/auth/login`）寫的，那邊還沒做完，所以只對假伺服器測過，還沒有跟真的 AOI 系統實際連過。
 - 評估題庫規模小（66 題、154 個切塊），數字用來比較策略差異，不代表大型文件庫的表現。
 - 重排序只在 CPU 上量過（每題 5～16 秒），沒有量過顯示卡上的速度，所以預設不開。
 

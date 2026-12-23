@@ -53,6 +53,15 @@ def test_each_unmet_expectation_is_listed():
     ]
 
 
+def test_advice_without_citation_fails_when_citations_are_required():
+    case = AgentCase(id="a4", category="AOI 報表", question="？", min_citations=1)
+    without = AgentRun(tools_called=(), answer="要隔離", orders_drafted=0)
+    cited = AgentRun(tools_called=(), answer="要隔離 [1]", orders_drafted=0, citation_count=1)
+
+    assert failures(case=case, run=without) == ["應該至少引用 1 個文件片段，實際 0 個"]
+    assert failures(case=case, run=cited) == []
+
+
 def test_parse_fills_defaults():
     (case,) = parse_agent_cases(
         {"cases": [{"id": "a3", "category": "查文件", "question": "？", "expected_tools": ["x"]}]}

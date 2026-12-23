@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     # MCP server 沒有登入畫面，用這個帳號的身分與權限執行工具
     mcp_username: str = "engineer"
 
+    # AOI 不良品追蹤系統的位址；空的代表沒有接，助理就沒有查報表的工具
+    aoi_base_url: str = ""
+    # 對方的唯讀帳號；兩個都空代表不登入直接呼叫
+    aoi_username: str = ""
+    aoi_password: str = ""
+
     # 預設資料的資料夾，逗號分隔；空的代表不匯入
     seed_dirs: str = ""
 

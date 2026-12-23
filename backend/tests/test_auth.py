@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,9 +20,10 @@ from sop_rag.domain.auth import (
     roles_with,
 )
 from sop_rag.domain.prompting import agent_system_prompt
-from sop_rag.domain.tools import CREATE_WORK_ORDER, tools_for
+from sop_rag.domain.tools import AOI_TOOL_SPECS, CREATE_WORK_ORDER, TOOL_SPECS, tools_for
 from sop_rag.services import auth
 
+TODAY = date(2026, 12, 16)
 KEY = "測試用金鑰-" + "k" * 32
 
 
@@ -62,18 +63,29 @@ def test_password_hash_verifies_only_the_right_password():
 
 
 def test_tool_is_not_offered_without_permission(staff, engineer):
-    assert CREATE_WORK_ORDER not in {spec.name for spec in tools_for(staff)}
-    assert CREATE_WORK_ORDER in {spec.name for spec in tools_for(engineer)}
+    assert CREATE_WORK_ORDER not in {spec.name for spec in tools_for(user=staff, specs=TOOL_SPECS)}
+    assert CREATE_WORK_ORDER in {spec.name for spec in tools_for(user=engineer, specs=TOOL_SPECS)}
 
 
 def test_agent_prompt_tells_who_the_user_is_and_what_they_may_do(staff, engineer):
-    staff_prompt = agent_system_prompt(staff)
-    engineer_prompt = agent_system_prompt(engineer)
+    staff_prompt = agent_system_prompt(user=staff, tools=TOOL_SPECS, today=TODAY)
+    engineer_prompt = agent_system_prompt(user=engineer, tools=TOOL_SPECS, today=TODAY)
 
     assert "王小明（一般同仁）" in staff_prompt
     assert "沒有開維修單的權限" in staff_prompt and "設備工程師" in staff_prompt
     assert "按下確認後才會成立" in engineer_prompt
     assert "沒有開維修單的權限" not in engineer_prompt
+
+
+def test_agent_prompt_mentions_reports_and_dates_only_when_aoi_is_connected(staff):
+    specs = (*TOOL_SPECS, *AOI_TOOL_SPECS)
+    connected = agent_system_prompt(
+        user=staff, tools=tools_for(user=staff, specs=specs), today=TODAY
+    )
+    not_connected = agent_system_prompt(user=staff, tools=TOOL_SPECS, today=TODAY)
+
+    assert "get_yield_report" in connected and "上週是 2026-12-07 到 2026-12-13" in connected
+    assert "AOI" not in not_connected and "2026" not in not_connected
 
 
 @pytest.fixture

@@ -3,9 +3,12 @@
 import pytest
 
 from sop_rag.adapters import db, document_store, work_orders
+from sop_rag.adapters.aoi import AoiError
 from sop_rag.adapters.embedding import EMBEDDING_DIMENSIONS
 from sop_rag.config import get_settings
+from sop_rag.domain.aoi_reports import DefectCount, YieldRow
 from sop_rag.domain.tools import ToolCall
+from sop_rag.services.aoi_reports import AoiReports
 from sop_rag.services.ingestion import ingest_document
 from sop_rag.services.retrieval import keep_order
 from sop_rag.services.tools import build_executor, commit_order, draft_order
@@ -32,13 +35,14 @@ def conn():
         connection.execute("DELETE FROM documents WHERE filename LIKE %s", (PREFIX + "%",))
 
 
-def executor(conn, *, user, submit_order):
+def executor(conn, *, user, submit_order, aoi=None):
     return build_executor(
         conn=conn,
         embed=fake_embed,
         rerank=keep_order,
         user=user,
         submit_order=submit_order,
+        aoi=aoi,
         top_k=6,
         min_score=0.5,
     )
@@ -209,6 +213,8 @@ def test_create_for_unknown_machine_fails_and_connection_stays_usable(conn, exec
         ("create_work_order", {"machine_id": "CNC-A02"}),
         ("create_work_order", {"machine_id": "CNC-A02", "description": "主軸有異音", "extra": 1}),
         ("delete_everything", {}),
+        # 沒接 AOI 系統時，模型自己編出工具名稱也不會有事
+        ("get_yield_report", {}),
     ],
 )
 def test_bad_calls_become_error_results_instead_of_exceptions(conn, execute, name, arguments):
@@ -218,3 +224,92 @@ def test_bad_calls_become_error_results_instead_of_exceptions(conn, execute, nam
 
     assert result.is_error
     assert order_count(conn) == before
+
+
+LAST_WEEK = {"start_date": "2026-12-07", "end_date": "2026-12-13"}
+AOI_02 = YieldRow(
+    group="AOI-02",
+    total=1400,
+    pending=7,
+    confirmed_defect=91,
+    false_call=14,
+    aoi_yield=0.92,
+    actual_yield=0.93,
+    false_call_rate=0.1333,
+)
+
+
+def fake_aoi(*, rows=(), defects=()):
+    """回固定報表，並記下收到的查詢條件。"""
+    queries = []
+
+    def answer(result):
+        def fetch(*, query):
+            queries.append(query)
+            return result
+
+        return fetch
+
+    return AoiReports(fetch_yield=answer(rows), fetch_defects=answer(defects)), queries
+
+
+def report_executor(conn, *, user, aoi):
+    return executor(conn, user=user, submit_order=draft_order(conn=conn), aoi=aoi)
+
+
+def test_everyone_including_staff_can_read_the_yield_report(conn, staff):
+    aoi, queries = fake_aoi(rows=[AOI_02])
+
+    result = report_executor(conn, user=staff, aoi=aoi)(
+        call=call("get_yield_report", **LAST_WEEK, group_by="machine", machine="aoi-02"), hits=[]
+    )
+
+    assert not result.is_error and result.summary == "取得 1 列良率"
+    assert "AOI-02：實際良率 93.00%" in result.content
+    assert (queries[0].machine, queries[0].group_by) == ("AOI-02", "machine")
+
+
+def test_defect_distribution_is_described_with_chinese_names(conn, engineer):
+    aoi, _ = fake_aoi(defects=[DefectCount(defect_type="Particle", count=70)])
+
+    result = report_executor(conn, user=engineer, aoi=aoi)(
+        call=call("get_defect_distribution", **LAST_WEEK), hits=[]
+    )
+
+    assert "異物（Particle）：70 片" in result.content
+
+
+def test_empty_report_is_not_an_error(conn, engineer):
+    aoi, _ = fake_aoi()
+
+    result = report_executor(conn, user=engineer, aoi=aoi)(
+        call=call("get_yield_report", **LAST_WEEK, group_by="day"), hits=[]
+    )
+
+    assert (result.content, result.is_error) == ("這個條件下沒有 AOI 檢測資料。", False)
+
+
+def test_invalid_report_query_never_reaches_the_aoi_system(conn, engineer):
+    aoi, queries = fake_aoi(rows=[AOI_02])
+
+    result = report_executor(conn, user=engineer, aoi=aoi)(
+        call=call("get_yield_report", start_date="上週", end_date="2026-12-13", group_by="day"),
+        hits=[],
+    )
+
+    assert result.is_error and "start_date" in result.content
+    assert queries == []
+
+
+def test_aoi_failure_becomes_an_error_result_and_is_logged(conn, engineer, caplog):
+    def unreachable(*, query):
+        raise AoiError("連不上 AOI 系統，請稍後再試")
+
+    aoi = AoiReports(fetch_yield=unreachable, fetch_defects=unreachable)
+
+    result = report_executor(conn, user=engineer, aoi=aoi)(
+        call=call("get_defect_distribution", **LAST_WEEK), hits=[]
+    )
+
+    assert (result.content, result.is_error) == ("連不上 AOI 系統，請稍後再試", True)
+    assert "AOI 報表查詢失敗" in caplog.text

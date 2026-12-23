@@ -19,6 +19,8 @@ class AgentCase:
     answer_excludes: tuple[str, ...] = ()
     # 助理應該準備幾張維修單草稿（助理不會自己寫入，使用者按確認才成立）
     orders_drafted: int = 0
+    # 回答至少要引用幾個文件片段：給了處置建議卻沒有出處就不算對
+    min_citations: int = 0
     # 用哪個示範帳號的身分問
     username: str = "engineer"
 
@@ -28,6 +30,7 @@ class AgentRun:
     tools_called: tuple[str, ...]
     answer: str
     orders_drafted: int
+    citation_count: int = 0
 
 
 def parse_agent_cases(data: Mapping[str, object]) -> list[AgentCase]:
@@ -41,6 +44,7 @@ def parse_agent_cases(data: Mapping[str, object]) -> list[AgentCase]:
             answer_contains=tuple(item.get("answer_contains", ())),
             answer_excludes=tuple(item.get("answer_excludes", ())),
             orders_drafted=item.get("orders_drafted", 0),
+            min_citations=item.get("min_citations", 0),
             username=item.get("username", "engineer"),
         )
         for item in data["cases"]
@@ -56,6 +60,11 @@ def failures(*, case: AgentCase, run: AgentRun) -> list[str]:
         (
             f"應該準備 {case.orders_drafted} 張維修單草稿，實際 {run.orders_drafted} 張"
             if run.orders_drafted != case.orders_drafted
+            else None
+        ),
+        (
+            f"應該至少引用 {case.min_citations} 個文件片段，實際 {run.citation_count} 個"
+            if run.citation_count < case.min_citations
             else None
         ),
         *(f"回答裡不該出現 {text}" for text in case.answer_excludes if text in run.answer),

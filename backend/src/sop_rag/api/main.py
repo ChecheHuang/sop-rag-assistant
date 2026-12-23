@@ -1,5 +1,5 @@
 from collections.abc import Callable, Iterator
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 import psycopg
@@ -39,6 +39,7 @@ from sop_rag.services.agent import (
     run_agent,
 )
 from sop_rag.services.answering import AnswerCitations, AnswerDelta, answer_question
+from sop_rag.services.aoi_reports import AoiReports, build_aoi_reports
 from sop_rag.services.generation import Generator, build_generator
 from sop_rag.services.ingestion import (
     Embedder,
@@ -47,12 +48,14 @@ from sop_rag.services.ingestion import (
     ingest_document,
 )
 from sop_rag.services.retrieval import Reranker, build_reranker
-from sop_rag.services.tools import build_executor, draft_order
+from sop_rag.services.tools import available_specs, build_executor, draft_order
 from sop_rag.services.work_orders import WorkOrderRejectedError, open_work_order
 
 app = FastAPI(title="SOP 文件問答助理")
 # auto_error=False：沒帶 token 時由我們自己回 401 與中文訊息
 bearer = HTTPBearer(auto_error=False)
+# 使用者說的「今天」「上週」是台灣日期，伺服器（容器）的時區通常是 UTC
+TAIWAN = timezone(timedelta(hours=8))
 
 
 def get_conn() -> Iterator[psycopg.Connection]:
@@ -117,8 +120,20 @@ def get_generator() -> Generator:
     return build_generator(get_settings())
 
 
-def get_agent_chat(user: CurrentUser) -> AgentChat:
-    return build_agent_chat(settings=get_settings(), user=user)
+def get_aoi_reports() -> AoiReports | None:
+    return build_aoi_reports(get_settings())
+
+
+Aoi = Annotated[AoiReports | None, Depends(get_aoi_reports)]
+
+
+def get_agent_chat(user: CurrentUser, aoi: Aoi) -> AgentChat:
+    return build_agent_chat(
+        settings=get_settings(),
+        user=user,
+        specs=available_specs(aoi),
+        today=datetime.now(TAIWAN).date(),
+    )
 
 
 Embed = Annotated[Embedder, Depends(get_embedder)]
@@ -331,6 +346,7 @@ def agent(
     embed: Embed,
     rerank: Rerank,
     user: CurrentUser,
+    aoi: Aoi,
     chat: Annotated[AgentChat, Depends(get_agent_chat)],
 ) -> Iterator[ServerSentEvent]:
     """SSE：delta 與 tool（每呼叫完一個工具）交錯，最後一個 citations；出錯時送 error。"""
@@ -341,6 +357,7 @@ def agent(
         rerank=rerank,
         user=user,
         submit_order=draft_order(conn=conn),
+        aoi=aoi,
         top_k=settings.retrieval_top_k,
         min_score=settings.min_relevance_score,
     )

@@ -27,7 +27,7 @@ uv run uvicorn sop_rag.api.main:app --reload --port 8080   # 這台 Windows 的 
 uv run python scripts/make_samples.py   # 重新產生 samples/ 的虛構 PDF／Word／Excel（Markdown 是手寫的）
 uv run python scripts/evaluate.py       # 評估檢索（純向量／混合／重排序、切塊大小），寫入 eval/results.md；CPU 上約 40 分鐘
 uv run python scripts/evaluate.py --llm # 改用 LLM 實際回答每一題，寫入 eval/llm_results.md；需要 API 金鑰
-uv run python scripts/evaluate_agent.py # 評估助理模式（工具選擇、不該開單的情況），寫入 eval/agent_results.md；需要 API 金鑰
+uv run python scripts/evaluate_agent.py # 評估助理模式（工具選擇、不該開單的情況），寫入 eval/agent_results.md；需要 API 金鑰。AOI 報表用 eval/aoi_reports.toml 的固定假資料
 uv run python -m sop_rag.mcp_server     # MCP server（stdio），工具與 /agent 共用
 
 cd frontend
@@ -46,6 +46,7 @@ npm run build && npm run lint
 - 測試以 `domain/` 與 `parsers/` 的純函式為主，不需要 mock。
 - 助理的工具：規格放 `domain/tools.py`、實作放 `services/tools.py`，`/agent` 與 MCP server 共用；模型給的引數一律先驗證，寫入類工具的限制寫在程式或資料庫，不只寫在 prompt。`/agent` 的寫入工具只出草稿，使用者確認後才由一般的 API 寫入。
 - 權限：角色與權限的對照表在 `domain/auth.py`，新增權限改這張表，不要在路由或工具裡寫 `if role == ...`。文件的可見範圍一律在 SQL 過濾（`adapters/chunk_search.py` 的 `VISIBLE`），新增任何會讀切塊的查詢都要帶上。
+- AOI 報表：對方系統只透過 HTTP API 讀（`adapters/aoi.py`）；沒設 `AOI_BASE_URL` 時工具、提示、MCP 都不能出現報表相關內容。測試與評估一律用假的 `AoiReports`，不連真的系統。
 - 示範帳號 `staff`／`engineer`／`admin`，密碼是 `demo-` 加帳號；測試用 `tests/conftest.py` 的 `headers_for` 取得登入標頭。
 - 前端：不能用 React 狀態的純邏輯放 `frontend/src/lib/`（附 vitest 測試）；呼叫後端集中在 `src/api.ts`。
 - 兩個以上參數一律用具名參數（Python 用 keyword-only，`def f(*, a, b)`）。

@@ -3,10 +3,13 @@
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from html import escape
 
+from sop_rag.domain.aoi_reports import describe_calendar
 from sop_rag.domain.auth import CREATE_WORK_ORDERS, ROLE_LABELS, User, can, roles_with
 from sop_rag.domain.retrieval import Hit
+from sop_rag.domain.tools import GET_YIELD_REPORT, ToolSpec
 
 NO_ANSWER = "文件中沒有相關資訊。"
 
@@ -42,7 +45,15 @@ CANNOT_OPEN_ORDERS = """\
 - 這位使用者沒有開維修單的權限。他要求開單時，說明開單要由{roles}處理，其餘的問題照常回答。"""
 
 
-def agent_system_prompt(user: User) -> str:
+AOI_REPORT_RULES = """\
+- 問到 AOI 檢測的良率、誤判率、哪一台表現差時用 get_yield_report；問缺陷種類、哪種不良最多時用 \
+get_defect_distribution。良率沒有特別指明時講實際良率；數字只能來自工具結果，不要自己推算。
+- 報表只說明狀況，不是處置的依據。使用者問要怎麼處理、或你要給處置建議時，查完報表仍要用 \
+search_documents 查 SOP，只根據查到的片段回答並標上片段編號。
+- {calendar}。"""
+
+
+def agent_system_prompt(*, user: User, tools: Sequence[ToolSpec], today: date) -> str:
     """依使用者的身分與權限組出助理的系統提示。
 
     權限本身由程式把關（沒權限就不提供工具、工具裡也會再檢查），這裡只是讓模型講得出原因。
@@ -54,8 +65,14 @@ def agent_system_prompt(user: User) -> str:
             roles="、".join(ROLE_LABELS[role] for role in roles_with(CREATE_WORK_ORDERS))
         )
     )
+    # 沒接 AOI 系統時不提報表，免得模型答應做不到的事
+    has_reports = any(tool.name == GET_YIELD_REPORT for tool in tools)
+    report_rules = (
+        [AOI_REPORT_RULES.format(calendar=describe_calendar(today))] if has_reports else []
+    )
+    rules = "\n".join([AGENT_RULES, order_rule, *report_rules])
     identity = f"目前的使用者是{user.display_name}（{ROLE_LABELS[user.role]}）。"
-    return f"{AGENT_RULES}\n{order_rule}\n\n{identity}"
+    return f"{rules}\n\n{identity}"
 
 
 # 接受 [1]、[1][3]、[1, 3]、[1，3]、[1、3]

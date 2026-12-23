@@ -2,13 +2,14 @@
 
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import date
 
 from sop_rag.adapters.llm import LlmError
 from sop_rag.config import Settings
 from sop_rag.domain.auth import User
 from sop_rag.domain.prompting import agent_system_prompt, citations_for
 from sop_rag.domain.retrieval import Hit
-from sop_rag.domain.tools import ModelTurn, ToolCall, ToolOutcome, tools_for
+from sop_rag.domain.tools import ModelTurn, ToolCall, ToolOutcome, ToolSpec, tools_for
 from sop_rag.domain.work_orders import NewWorkOrder
 from sop_rag.services.answering import AnswerCitations, AnswerDelta
 from sop_rag.services.generation import PROVIDERS
@@ -39,16 +40,20 @@ class AgentToolStep:
 AgentEvent = AnswerDelta | AgentToolStep | AnswerCitations
 
 
-def build_agent_chat(*, settings: Settings, user: User) -> AgentChat:
+def build_agent_chat(
+    *, settings: Settings, user: User, specs: Sequence[ToolSpec], today: date
+) -> AgentChat:
     # 多輪對話加工具呼叫時各家的訊息格式不同，
     # 每家 adapter 各有一組 start_chat／stream_turn／extend_chat
     adapter, connection_of = PROVIDERS[settings.llm_provider]
+    tools = tools_for(user=user, specs=specs)
+    system = agent_system_prompt(user=user, tools=tools, today=today)
     return AgentChat(
         start=adapter.start_chat,
         stream_turn=lambda history: adapter.stream_turn(
             **connection_of(settings),
-            system=agent_system_prompt(user),
-            tools=tools_for(user),
+            system=system,
+            tools=tools,
             history=history,
         ),
         extend=adapter.extend_chat,

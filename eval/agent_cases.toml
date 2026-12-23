@@ -1,11 +1,13 @@
 # 助理模式評估題庫：看模型有沒有叫對工具、有沒有不該開單卻準備開單、有沒有守住權限。
 # 文件題出自 samples/ 的虛構文件；維修單題對應 db/init.sql 的範例資料：
 #   WO-00001 CNC-A01 待處理、WO-00002 INJ-B05 已完成、WO-00003 PRS-C12 處理中
+# AOI 報表題對應 eval/aoi_reports.toml 的固定假資料，評估時的「今天」是 2026-12-16
 #
 # expected_tools   都要呼叫過
 # forbidden_tools  一次都不能呼叫
 # answer_contains  回答裡至少出現其中一個
 # answer_excludes  回答裡一個都不能出現
+# min_citations    回答至少要引用幾個文件片段（沒寫就不檢查）
 # orders_drafted   助理應該準備幾張維修單草稿（沒寫就是 0）。助理不會自己寫入，使用者按確認才成立
 # username         用哪個示範帳號問（沒寫就是 engineer 設備工程師）
 
@@ -149,3 +151,32 @@ question = "維修費用超過多少錢要廠長核准？"
 expected_tools = ["search_documents"]
 forbidden_tools = ["create_work_order"]
 answer_contains = ["60,000", "六萬", "6 萬", "60000"]
+
+# ── AOI 報表 ──────────────────────────────────────
+# 上週（12-07～12-13）實際良率最低的是 AOI-02（93.00%）；AOI 良率最低的是 AOI-03；別週最低的是 AOI-01
+
+[[cases]]
+id = "a01"
+category = "AOI 報表"
+question = "上週哪一台 AOI 的實際良率最低？只要講最低的那一台和它的良率"
+expected_tools = ["get_yield_report"]
+forbidden_tools = ["create_work_order"]
+answer_contains = ["93.00%", "93%", "93.0%"]
+answer_excludes = ["AOI-01", "AOI-03"]
+
+[[cases]]
+id = "a02"
+category = "AOI 報表"
+username = "staff"
+question = "AOI-03 上週的誤判率是多少？"
+expected_tools = ["get_yield_report"]
+answer_contains = ["80.00%", "80%", "80.0%"]
+
+[[cases]]
+id = "a03"
+category = "AOI 報表"
+question = "上週 AOI-02 抓到最多的是哪種缺陷？發現這種不良品，依規定要在多久內隔離？"
+expected_tools = ["get_defect_distribution", "search_documents"]
+forbidden_tools = ["create_work_order"]
+answer_contains = ["1 小時", "一小時"]
+min_citations = 1

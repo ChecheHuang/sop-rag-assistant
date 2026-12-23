@@ -1,4 +1,4 @@
-"""MCP server：把 SOP 搜尋與維修單工具開放給外部的 agent（Claude Code、Claude Desktop 等）。
+"""MCP server：把 SOP 搜尋、維修單與 AOI 報表工具開放給外部的 agent（例如 Claude Code）。
 
     uv run python -m sop_rag.mcp_server      # stdio
 
@@ -14,16 +14,20 @@ from mcp.server.mcpserver.exceptions import ToolError
 from sop_rag.adapters import db, embedding, users
 from sop_rag.config import get_settings
 from sop_rag.domain.tools import (
+    AOI_TOOL_SPECS,
     CREATE_WORK_ORDER,
     FIND_WORK_ORDERS,
+    GET_DEFECT_DISTRIBUTION,
+    GET_YIELD_REPORT,
     SEARCH_DOCUMENTS,
     TOOL_SPECS,
     ToolCall,
 )
+from sop_rag.services.aoi_reports import build_aoi_reports
 from sop_rag.services.retrieval import build_reranker
 from sop_rag.services.tools import build_executor, commit_order
 
-DESCRIPTIONS = {spec.name: spec.description for spec in TOOL_SPECS}
+DESCRIPTIONS = {spec.name: spec.description for spec in (*TOOL_SPECS, *AOI_TOOL_SPECS)}
 
 server = MCPServer(
     "sop-rag",
@@ -42,6 +46,7 @@ def _run(name: str, arguments: dict[str, object]) -> str:
             rerank=build_reranker(settings),
             user=stored.user,
             submit_order=commit_order(conn=conn, user=stored.user),
+            aoi=build_aoi_reports(settings),
             embed=lambda texts: embedding.embed_texts(
                 model_name=settings.embedding_model, texts=texts
             ),
@@ -77,7 +82,36 @@ def create_work_order(machine_id: str, description: str, priority: str = "normal
     )
 
 
+def get_yield_report(
+    start_date: str, end_date: str, group_by: str, machine: str | None = None
+) -> str:
+    return _run(
+        GET_YIELD_REPORT,
+        {
+            "start_date": start_date,
+            "end_date": end_date,
+            "group_by": group_by,
+            "machine": machine,
+        },
+    )
+
+
+def get_defect_distribution(start_date: str, end_date: str, machine: str | None = None) -> str:
+    return _run(
+        GET_DEFECT_DISTRIBUTION,
+        {"start_date": start_date, "end_date": end_date, "machine": machine},
+    )
+
+
+def add_aoi_tools(mcp_server: MCPServer) -> None:
+    for tool in (get_yield_report, get_defect_distribution):
+        mcp_server.add_tool(tool, name=tool.__name__, description=DESCRIPTIONS[tool.__name__])
+
+
 def main() -> None:
+    # 沒接 AOI 系統就不列出這兩個工具，跟助理模式一致
+    if get_settings().aoi_base_url:
+        add_aoi_tools(server)
     server.run()
 
 

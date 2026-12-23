@@ -1,0 +1,93 @@
+# 助理評估用的固定 AOI 報表（虛構的假資料）：不連真的 AOI 系統，同一題每次拿到的數字都一樣。
+#
+# 每個區間內，每台機台每天的數字都相同；多天的合計由 scripts/evaluate_agent.py 加總。
+# 「上週」（12-07～12-13）刻意安排成：
+#   - 實際良率最低的是 AOI-02，但 AOI 良率最低的是 AOI-03（誤判多），看錯欄位就會答錯
+#   - 前後兩個區間實際良率最低的是 AOI-01，查錯週也會答錯
+
+# 評估時告訴模型的「今天」（星期三）
+today = 2026-12-16
+
+[[periods]]
+first_day = 2026-11-30
+last_day = 2026-12-06
+
+[[periods.machines]]
+code = "AOI-01"
+aoi_ok = 178
+confirmed_defect = 20
+false_call = 2
+pending = 0
+defects = { Scratch = 14, Particle = 5, Other = 3 }
+
+[[periods.machines]]
+code = "AOI-02"
+aoi_ok = 193
+confirmed_defect = 5
+false_call = 2
+pending = 0
+defects = { Particle = 4, Mura = 3 }
+
+[[periods.machines]]
+code = "AOI-03"
+aoi_ok = 191
+confirmed_defect = 6
+false_call = 3
+pending = 0
+defects = { Mura = 6, Scratch = 3 }
+
+[[periods]]
+first_day = 2026-12-07
+last_day = 2026-12-13
+
+[[periods.machines]]
+code = "AOI-01"
+aoi_ok = 192
+confirmed_defect = 5
+false_call = 3
+pending = 0
+defects = { Particle = 3, Scratch = 2, Mura = 1, DeadPixel = 1, Other = 1 }
+
+[[periods.machines]]
+code = "AOI-02"
+aoi_ok = 184
+confirmed_defect = 13
+false_call = 2
+pending = 1
+defects = { Particle = 10, Scratch = 3, Mura = 2, DeadPixel = 1 }
+
+[[periods.machines]]
+code = "AOI-03"
+aoi_ok = 180
+confirmed_defect = 4
+false_call = 16
+pending = 0
+defects = { Mura = 12, Scratch = 4, Particle = 3, Other = 1 }
+
+[[periods]]
+first_day = 2026-12-14
+last_day = 2026-12-16
+
+[[periods.machines]]
+code = "AOI-01"
+aoi_ok = 176
+confirmed_defect = 15
+false_call = 4
+pending = 5
+defects = { Scratch = 18, Particle = 6 }
+
+[[periods.machines]]
+code = "AOI-02"
+aoi_ok = 190
+confirmed_defect = 6
+false_call = 2
+pending = 2
+defects = { Particle = 7, Scratch = 3 }
+
+[[periods.machines]]
+code = "AOI-03"
+aoi_ok = 188
+confirmed_defect = 5
+false_call = 6
+pending = 1
+defects = { Mura = 9, Scratch = 3 }

@@ -1,11 +1,20 @@
 """助理工具的實作：檢查權限、驗證模型給的引數 → 查或寫資料 → 把結果寫成給模型看的文字。"""
 
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import psycopg
 
 from sop_rag.adapters import work_orders
+from sop_rag.adapters.aoi import AoiError
+from sop_rag.domain.aoi_reports import (
+    InvalidReportQueryError,
+    defect_query,
+    describe_defects,
+    describe_yield,
+    yield_query,
+)
 from sop_rag.domain.auth import (
     PERMISSION_LABELS,
     ROLE_LABELS,
@@ -16,12 +25,17 @@ from sop_rag.domain.auth import (
 from sop_rag.domain.prompting import number_hits, render_documents
 from sop_rag.domain.retrieval import Hit
 from sop_rag.domain.tools import (
+    AOI_TOOL_SPECS,
     CREATE_WORK_ORDER,
     FIND_WORK_ORDERS,
+    GET_DEFECT_DISTRIBUTION,
+    GET_YIELD_REPORT,
     MAX_QUERY_LENGTH,
     REQUIRED_PERMISSION,
     SEARCH_DOCUMENTS,
+    TOOL_SPECS,
     ToolCall,
+    ToolSpec,
 )
 from sop_rag.domain.work_orders import (
     InvalidWorkOrderError,
@@ -31,6 +45,7 @@ from sop_rag.domain.work_orders import (
     new_work_order,
     work_order_filter,
 )
+from sop_rag.services.aoi_reports import AoiReports
 from sop_rag.services.ingestion import Embedder
 from sop_rag.services.retrieval import Reranker, find_relevant_hits
 from sop_rag.services.work_orders import (
@@ -38,6 +53,8 @@ from sop_rag.services.work_orders import (
     ensure_can_open,
     open_work_order,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -96,6 +113,43 @@ def commit_order(*, conn: psycopg.Connection, user: User) -> OrderSubmitter:
     return submit
 
 
+def available_specs(aoi: AoiReports | None) -> tuple[ToolSpec, ...]:
+    """目前這個環境做得到的工具；誰能用再由 tools_for 依權限過濾。"""
+    return TOOL_SPECS if aoi is None else (*TOOL_SPECS, *AOI_TOOL_SPECS)
+
+
+def _aoi_handlers(aoi: AoiReports) -> dict[str, Callable[..., ToolResult]]:
+    def yield_report(arguments: Mapping[str, object], hits: Sequence[Hit]) -> ToolResult:
+        query = yield_query(**arguments)
+        rows = aoi.fetch_yield(query=query)
+        if not rows:
+            return _no_report_data(hits)
+        return ToolResult(
+            content=describe_yield(query=query, rows=rows),
+            summary=f"取得 {len(rows)} 列良率",
+            hits=hits,
+        )
+
+    def defect_distribution(arguments: Mapping[str, object], hits: Sequence[Hit]) -> ToolResult:
+        query = defect_query(**arguments)
+        counts = aoi.fetch_defects(query=query)
+        if not counts:
+            return _no_report_data(hits)
+        return ToolResult(
+            content=describe_defects(query=query, counts=counts),
+            summary=f"取得 {len(counts)} 種缺陷的片數",
+            hits=hits,
+        )
+
+    return {GET_YIELD_REPORT: yield_report, GET_DEFECT_DISTRIBUTION: defect_distribution}
+
+
+def _no_report_data(hits: Sequence[Hit]) -> ToolResult:
+    return ToolResult(
+        content="這個條件下沒有 AOI 檢測資料。", summary="沒有符合的檢測資料", hits=hits
+    )
+
+
 def build_executor(
     *,
     conn: psycopg.Connection,
@@ -103,6 +157,7 @@ def build_executor(
     rerank: Reranker,
     user: User,
     submit_order: OrderSubmitter,
+    aoi: AoiReports | None,
     top_k: int,
     min_score: float,
 ) -> ToolExecutor:
@@ -149,6 +204,7 @@ def build_executor(
         SEARCH_DOCUMENTS: search,
         FIND_WORK_ORDERS: find_orders,
         CREATE_WORK_ORDER: create_order,
+        **({} if aoi is None else _aoi_handlers(aoi)),
     }
 
     def execute(*, call: ToolCall, hits: Sequence[Hit]) -> ToolResult:
@@ -168,9 +224,13 @@ def build_executor(
         try:
             return handler(call.arguments, hits)
         # TypeError：模型多給或少給了引數。兩種都回報給模型，讓它修正後重試
-        except (InvalidWorkOrderError, TypeError) as error:
+        except (InvalidWorkOrderError, InvalidReportQueryError, TypeError) as error:
             return _error(f"引數不正確：{error}", hits=hits)
         except WorkOrderRejectedError as error:
+            return _error(str(error), hits=hits)
+        except AoiError as error:
+            # 模型只拿到一句話；真正的原因（例如連線被拒）留在 log 給維運的人查
+            logger.warning("AOI 報表查詢失敗：%s", error, exc_info=error)
             return _error(str(error), hits=hits)
 
     return execute
