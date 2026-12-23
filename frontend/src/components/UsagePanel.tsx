@@ -128,7 +128,10 @@ export function UsagePanel() {
                   {log.username}（{log.role_label}）
                 </td>
                 <td className="nowrap">{log.mode === 'agent' ? '助理' : '問答'}</td>
-                <td className="question-text">{log.question}</td>
+                <td className="question-text">
+                  {log.question}
+                  {log.rewritten_question && <span className="reason">改寫為：{log.rewritten_question}</span>}
+                </td>
                 <td>
                   <span className={log.status === 'error' ? 'failed' : undefined}>{STATUS_LABELS[log.status]}</span>
                   {log.error && <span className="reason">{log.error}</span>}

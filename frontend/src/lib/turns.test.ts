@@ -40,6 +40,12 @@ describe('applyEvent', () => {
     expect(withoutDraft.steps[0].confirmation).toBeUndefined()
   })
 
+  it('記下改寫後拿去檢索的問題', () => {
+    expect(applyEvent(turn, { type: 'rewritten', question: 'PN-2002-B 的檢驗標準？' }).rewrittenQuestion).toBe(
+      'PN-2002-B 的檢驗標準？',
+    )
+  })
+
   it('錯誤事件把這一輪標成失敗', () => {
     expect(applyEvent(turn, { type: 'error', message: '金鑰無效' })).toMatchObject({
       status: 'error',

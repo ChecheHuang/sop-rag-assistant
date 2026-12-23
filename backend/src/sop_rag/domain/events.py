@@ -16,6 +16,13 @@ class AnswerDelta:
 
 
 @dataclass(frozen=True)
+class QuestionRewritten:
+    """有之前的對話時，追問改寫成的獨立問題；檢索用的是它。"""
+
+    question: str
+
+
+@dataclass(frozen=True)
 class AgentToolStep:
     call: ToolCall
     summary: str
@@ -39,4 +46,6 @@ class LlmFinished:
     usage: TokenUsage
 
 
-AnswerEvent = AnswerDelta | AgentToolStep | AnswerCitations | LlmStarted | LlmFinished
+AnswerEvent = (
+    AnswerDelta | QuestionRewritten | AgentToolStep | AnswerCitations | LlmStarted | LlmFinished
+)

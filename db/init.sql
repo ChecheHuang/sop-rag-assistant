@@ -69,7 +69,9 @@ CREATE TABLE ask_logs (
     tools         jsonb   NOT NULL,
     -- 供應商沒給就是 NULL，不估算
     input_tokens  integer,
-    output_tokens integer
+    output_tokens integer,
+    -- 多輪追問時改寫成、實際拿去檢索的問題；單輪問答與助理模式是 NULL
+    rewritten_question text
 );
 
 CREATE INDEX ask_logs_asked_at ON ask_logs (asked_at);

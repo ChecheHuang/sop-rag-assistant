@@ -1,0 +1,115 @@
+# 多輪追問的檢索評估題庫：題目都出自 samples/ 與 library/ 的文件。
+# 每組是一段對話：history 是之前的問答（回答照文件內容手寫，固定不變，評估結果才不會被前一輪的回答影響），
+# question 是追問，evidence 跟 questions.toml 一樣是「答案所在的切塊」。
+#
+# category：
+#   追問   要看前文才知道在問什麼（代名詞、省略主詞、「第二種」這類指涉）
+#   換話題 追問本身就完整、跟前文無關；改寫不該把前文硬塞進去
+
+[[followups]]
+id = "f01"
+category = "追問"
+question = "它的抽樣方式呢？"
+evidence = [{ file = "料號與檢驗標準對照表.xlsx", text = "料號：PN-1001-A" }]
+history = [
+  { question = "PN-1001-A 的檢驗標準是什麼？", answer = "PN-1001-A（鋁合金外殼上蓋）的檢驗項目是外觀，允收標準為無刮傷、無壓痕，色差 ΔE ≤ 1.5 [1]。" },
+]
+
+[[followups]]
+id = "f02"
+category = "追問"
+question = "那 GA-021 呢？"
+evidence = [{ file = "料號與檢驗標準對照表.xlsx", text = "量具編號：GA-021" }]
+history = [
+  { question = "GA-041 多久要校正一次？", answer = "GA-041（扭力計）的校正週期是 6 個月 [1]。" },
+]
+
+[[followups]]
+id = "f03"
+category = "追問"
+question = "隔離之後由誰判定？要多久？"
+evidence = [{ file = "不良品處理流程.docx", text = "24 小時內召開 MRB 會議" }]
+history = [
+  { question = "發現不良品後，多久內要移到隔離區？", answer = "不良品須在 1 小時內移至紅色隔離區，隔離區上鎖，鑰匙由品保課保管 [1]。" },
+]
+
+[[followups]]
+id = "f04"
+category = "追問"
+question = "最後一種要填哪張單？"
+evidence = [{ file = "不良品處理流程.docx", text = "報廢申請單（QF-21）" }]
+history = [
+  { question = "不良品判定的結果有哪幾種？", answer = "判定結果分為重工、特採、報廢三種 [1]。" },
+]
+
+[[followups]]
+id = "f05"
+category = "追問"
+question = "第二種要怎麼處理？"
+evidence = [{ file = "不良品處理流程.docx", text = "業務課取得客戶書面同意" }]
+history = [
+  { question = "不良品判定的結果有哪幾種？", answer = "判定結果分為重工、特採、報廢三種 [1]。" },
+]
+
+[[followups]]
+id = "f06"
+category = "追問"
+question = "保養時如果發現它有異常呢？"
+evidence = [{ file = "設備保養SOP.pdf", text = "立即停機" }]
+history = [
+  { question = "INJ-B05 每個月要保養哪些項目？", answer = "INJ-B05 每月要清潔料管與螺桿、檢查加熱圈電阻值，模溫機水路以除垢劑循環 30 分鐘 [1]。" },
+]
+
+[[followups]]
+id = "f07"
+category = "追問"
+question = "他們多久內要到？"
+evidence = [{ file = "設備保養SOP.pdf", text = "2 小時內到場判定" }]
+history = [
+  { question = "設備出現異常時，操作員要做什麼？", answer = "應立即停機、掛上「設備異常停用」紅牌，並撥打維修專線分機 1399 通知設備課 [1]。" },
+]
+
+[[followups]]
+id = "f08"
+category = "追問"
+question = "裡面那張證件弄丟了怎麼辦？"
+evidence = [{ file = "新人到職須知.md", text = "識別證遺失" }]
+history = [
+  { question = "新人報到時人資會發什麼？", answer = "人資同仁會協助填寫到職資料表與保密切結書，並發放識別證與置物櫃鑰匙 [1]。" },
+]
+
+[[followups]]
+id = "f09"
+category = "追問"
+question = "那要提前多久申請？"
+evidence = [{ file = "新人到職須知.md", text = "請假請至少提前兩個工作天" }]
+history = [
+  { question = "到職多久才有特休？", answer = "到職滿六個月起享有特休三天，滿一年七天 [1]。" },
+]
+
+[[followups]]
+id = "f10"
+category = "追問"
+question = "那剛開始應該從多小的動作做起？"
+evidence = [{ file = "原子習慣-讀書筆記.md", text = "兩分鐘法則" }]
+history = [
+  { question = "每天只改善一點點，持續一年會差多少？", answer = "每天進步百分之一，一年後大約是原來的三十七倍 [1]。" },
+]
+
+[[followups]]
+id = "f11"
+category = "換話題"
+question = "新人第一週要上哪些課？"
+evidence = [{ file = "新人到職須知.md", text = "工安基礎訓練" }]
+history = [
+  { question = "PN-1001-A 的檢驗標準是什麼？", answer = "PN-1001-A 的檢驗項目是外觀，允收標準為無刮傷、無壓痕，色差 ΔE ≤ 1.5 [1]。" },
+]
+
+[[followups]]
+id = "f12"
+category = "換話題"
+question = "PRS-C12 的離合器間隙標準是多少？"
+evidence = [{ file = "設備保養SOP.pdf", text = "PRS-C12 每月保養" }]
+history = [
+  { question = "識別證弄丟了怎麼辦？", answer = "識別證遺失須填寫 HR-09 申請補發，工本費 200 元 [1]。" },
+]

@@ -7,7 +7,7 @@ import { DraftCard } from './DraftCard'
 const MODES: Record<Mode, { label: string; hint: string; examples: string[] }> = {
   ask: {
     label: '問答',
-    hint: '用自然語言提問，回答只根據已上傳的文件，每句都附上來源；文件裡沒有的會直接說找不到。',
+    hint: '用自然語言提問，回答只根據已上傳的文件，每句都附上來源；文件裡沒有的會直接說找不到。可以接著追問（例如「那另一個料號呢？」），按「新對話」重新開始。',
     examples: ['不良品要在多久內移到隔離區？', 'PN-2002-B 的檢驗標準是什麼？', '新人報到要帶哪些證件？'],
   },
   agent: {
@@ -27,6 +27,8 @@ type Props = {
   hasDocuments: boolean
   selected: { turnId: number; number: number } | null
   onAsk: (request: { mode: Mode; question: string }) => void
+  /** 清掉畫面上的對話；下一題就不帶歷史 */
+  onNewConversation: () => void
   onSelect: (turnId: number, citation: Citation) => void
   onConfirmDraft: (target: { turnId: number; stepIndex: number }) => void
   onCancelDraft: (target: { turnId: number; stepIndex: number }) => void
@@ -38,6 +40,7 @@ export function ChatPanel({
   hasDocuments,
   selected,
   onAsk,
+  onNewConversation,
   onSelect,
   onConfirmDraft,
   onCancelDraft,
@@ -79,6 +82,11 @@ export function ChatPanel({
         {turns.map((turn) => (
           <article key={turn.id} className="turn">
             <p className="question">{turn.question}</p>
+            {turn.rewrittenQuestion && (
+              <p className="rewritten" title="追問會先改寫成完整的問題，再拿去搜尋文件">
+                以「{turn.rewrittenQuestion}」搜尋文件
+              </p>
+            )}
             <div className={`answer ${turn.status}`}>
               {turn.steps.length > 0 && (
                 <ol className="steps">
@@ -154,6 +162,11 @@ export function ChatPanel({
               {MODES[key].label}
             </button>
           ))}
+          {turns.length > 0 && (
+            <button type="button" className="new-conversation" disabled={isAsking} onClick={onNewConversation}>
+              新對話
+            </button>
+          )}
         </div>
         <div className="compose">
           <textarea

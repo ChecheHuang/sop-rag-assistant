@@ -244,6 +244,14 @@ textarea:focus-visible,
   white-space: pre-wrap;
 }
 
+.rewritten {
+  margin: -4px 0 10px auto;
+  width: fit-content;
+  max-width: 80%;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
 .answer {
   padding: 14px 16px;
   background: var(--surface);
@@ -377,6 +385,10 @@ button.cite:hover,
 /* 回答中模式鈕停用，但不要套用送出鈕的停用底色 */
 .ask .modes button:disabled {
   background: var(--surface);
+}
+
+.ask .modes .new-conversation {
+  margin-left: auto;
 }
 
 .ask .modes button.active,

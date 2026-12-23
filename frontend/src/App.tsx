@@ -16,6 +16,7 @@ import { DocumentPanel } from './components/DocumentPanel'
 import { LoginPanel } from './components/LoginPanel'
 import { SourcePanel } from './components/SourcePanel'
 import { UsagePanel } from './components/UsagePanel'
+import { historyFor } from './lib/conversation'
 import { applyEvent, setConfirmation } from './lib/turns'
 import type { Citation, Confirmation, DocumentInfo, Mode, Turn, User } from './types'
 
@@ -100,6 +101,8 @@ export default function App() {
 
   const ask = async ({ mode, question }: { mode: Mode; question: string }) => {
     const id = Date.now()
+    // 在加上這一輪之前取：前幾輪才是這一題的前文
+    const history = historyFor(turns)
     setTurns((current) => [
       ...current,
       {
@@ -115,6 +118,7 @@ export default function App() {
       await askQuestion({
         mode,
         question,
+        history,
         onEvent: (event) => updateTurn(id, (turn) => applyEvent(turn, event)),
       })
       // 串流意外中斷、沒收到 citations 時也要結束「回答中」狀態
@@ -188,6 +192,10 @@ export default function App() {
                 }
               }
               onAsk={ask}
+              onNewConversation={() => {
+                setTurns([])
+                setSelected(null)
+              }}
               onSelect={(turnId, citation) => setSelected({ turnId, citation })}
               onConfirmDraft={openWorkOrder}
               onCancelDraft={(target) => confirmDraft(target, { state: 'cancelled' })}

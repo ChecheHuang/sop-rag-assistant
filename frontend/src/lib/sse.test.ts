@@ -27,6 +27,10 @@ describe('toAnswerEvent', () => {
       type: 'error',
       message: '壞了',
     })
+    expect(toAnswerEvent({ event: 'rewritten', data: '{"question": "PN-2002-B 的檢驗標準？"}' })).toEqual({
+      type: 'rewritten',
+      question: 'PN-2002-B 的檢驗標準？',
+    })
     expect(toAnswerEvent({ event: 'ping', data: '{}' })).toBeNull()
   })
 

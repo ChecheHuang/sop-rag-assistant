@@ -3,6 +3,7 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from sop_rag.domain.conversation import HistoryTurn
 from sop_rag.domain.retrieval import Hit
 
 
@@ -39,6 +40,38 @@ def parse_questions(data: Mapping[str, object]) -> list[EvalQuestion]:
         )
         for item in data["questions"]
     ]
+
+
+@dataclass(frozen=True)
+class FollowUp:
+    """多輪追問的一題：之前的對話＋追問，答案所在的切塊。"""
+
+    id: str
+    category: str
+    history: tuple[HistoryTurn, ...]
+    question: str
+    evidence: tuple[Evidence, ...]
+
+
+def parse_followups(data: Mapping[str, object]) -> list[FollowUp]:
+    return [
+        FollowUp(
+            id=item["id"],
+            category=item["category"],
+            history=tuple(
+                HistoryTurn(question=turn["question"], answer=turn["answer"])
+                for turn in item["history"]
+            ),
+            question=item["question"],
+            evidence=tuple(Evidence(filename=e["file"], text=e["text"]) for e in item["evidence"]),
+        )
+        for item in data["followups"]
+    ]
+
+
+def concatenated_question(followup: FollowUp) -> str:
+    """不用 LLM 的對照組：把之前的問題跟追問接在一起拿去檢索。"""
+    return " ".join([*(turn.question for turn in followup.history), followup.question])
 
 
 def is_relevant(hit: Hit, evidence: Sequence[Evidence]) -> bool:

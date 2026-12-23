@@ -7,6 +7,9 @@
 
     uv run python scripts/evaluate.py          # 評估檢索（不呼叫 LLM），寫到 eval/results.md
     uv run python scripts/evaluate.py --llm    # 改用 LLM 實際回答，寫到 eval/llm_results.md
+    uv run python scripts/evaluate.py --followups  # 多輪追問的檢索，更新 eval/results.md 最後一節
+
+呼叫 LLM 的部分會限速（--rpm，預設每分鐘 10 次），超過頻率限制或暫時失敗時等一下再重試。
 
 會先把 samples/ 與 library/ 重新匯入資料庫（同檔名取代），確保題庫對應的文件是最新版。
 第一次跑會下載兩個重排序模型（共約 3.4GB）。切塊比較會用不同的上限重新匯入，量完再用預設值匯入一次。
@@ -18,7 +21,7 @@ import os
 import sys
 import time
 import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -27,22 +30,26 @@ from statistics import mean
 import psycopg
 
 from sop_rag.adapters import db, document_store, embedding
-from sop_rag.adapters.llm import LlmRateLimitError
+from sop_rag.adapters.llm import LlmError, LlmRateLimitError
 from sop_rag.config import get_settings
 from sop_rag.domain.auth import ADMIN, document_audience
 from sop_rag.domain.chunking import DEFAULT_MAX_CHARS, DEFAULT_OVERLAP
+from sop_rag.domain.conversation import build_rewrite_message, parse_rewritten
 from sop_rag.domain.evaluation import (
     EvalQuestion,
+    FollowUp,
+    concatenated_question,
     first_relevant_rank,
     is_relevant,
     mean_reciprocal_rank,
+    parse_followups,
     parse_questions,
     recall_at_k,
 )
 from sop_rag.domain.prompting import NO_ANSWER
 from sop_rag.domain.retrieval import Hit, relevant_hits
 from sop_rag.services.answering import AnswerCitations, AnswerDelta, answer_question
-from sop_rag.services.generation import build_generator, model_name
+from sop_rag.services.generation import Generator, build_generator, build_rewriter, model_name
 from sop_rag.services.ingestion import Embedder, ingest_document
 from sop_rag.services.retrieval import (
     CANDIDATES,
@@ -55,6 +62,7 @@ from sop_rag.services.seeding import restricted_roles, seed_files
 
 ROOT = Path(__file__).resolve().parents[2]
 QUESTIONS_FILE = ROOT / "eval" / "questions.toml"
+FOLLOWUPS_FILE = ROOT / "eval" / "followups.toml"
 RESULTS_FILE = ROOT / "eval" / "results.md"
 LLM_RESULTS_FILE = ROOT / "eval" / "llm_results.md"
 # 評估用的文件就是預設資料：虛構的工廠 SOP 加上讀書筆記
@@ -66,7 +74,13 @@ RECALL_KS = (1, 3, 5)
 EVALUATION_ROLE = ADMIN
 # 超過頻率限制時等多久再重試（Gemini 免費版以分鐘計算額度）
 RATE_LIMIT_WAIT_SECONDS = 60
-RATE_LIMIT_RETRIES = 3
+# 其他暫時性錯誤（例如 Gemini 偶爾回 503）等多久再重試
+TRANSIENT_WAIT_SECONDS = 10
+LLM_RETRIES = 3
+# 每分鐘最多呼叫幾次 LLM；Gemini 免費版的上限依模型不同，預設抓保守一點
+DEFAULT_REQUESTS_PER_MINUTE = 10
+FOLLOWUP_HEADING = "## 多輪追問"
+FOLLOWUP_STRATEGIES = ("追問原句", "前文問題＋追問", "LLM 改寫（預設）")
 
 # 拿來比較的重排序模型：v2-m3 較大較準，base 約一半大小
 RERANKER_MODELS = {"v2-m3": "BAAI/bge-reranker-v2-m3", "base": "BAAI/bge-reranker-base"}
@@ -111,6 +125,42 @@ class QuestionResult:
     evidence_in_context: bool  # 答案切塊有被放進 prompt
     seconds: float  # 這一題檢索花的時間（不含把問題向量化）
     top_score: float | None  # 第 1 名的分數：有重排序是重排序分數，否則是向量相似度
+
+
+class Pacer:
+    """讓所有 LLM 呼叫之間至少隔 60 / 每分鐘次數 秒。評估是單一執行緒，所以不必加鎖。"""
+
+    def __init__(self, requests_per_minute: int) -> None:
+        self.interval = 60 / requests_per_minute
+        self.next_at = 0.0
+
+    def wait(self) -> None:
+        now = time.monotonic()
+        if now < self.next_at:
+            time.sleep(self.next_at - now)
+        self.next_at = max(now, self.next_at) + self.interval
+
+
+def paced(generate: Generator, *, pacer: Pacer) -> Generator:
+    """先限速再呼叫，失敗時等一下重試；整段收完才交出去（評估不需要逐字串流）。"""
+
+    def call(message: str, *, attempts_left: int = LLM_RETRIES) -> Iterator:
+        pacer.wait()
+        try:
+            return iter(list(generate(message)))
+        except LlmError as error:
+            if attempts_left == 0:
+                raise
+            wait = (
+                RATE_LIMIT_WAIT_SECONDS
+                if isinstance(error, LlmRateLimitError)
+                else TRANSIENT_WAIT_SECONDS
+            )
+            print(f"LLM 呼叫失敗（{error}），{wait} 秒後重試", file=sys.stderr)
+            time.sleep(wait)
+            return call(message, attempts_left=attempts_left - 1)
+
+    return call
 
 
 def evaluate_strategy(
@@ -301,37 +351,31 @@ def misses_table(results_by_strategy: dict[str, list[QuestionResult]]) -> str:
 
 
 def run_llm(
-    *, conn: psycopg.Connection, questions: Sequence[EvalQuestion], embed: Callable
+    *, conn: psycopg.Connection, questions: Sequence[EvalQuestion], embed: Callable, pacer: Pacer
 ) -> list[tuple[EvalQuestion, str, bool]]:
     """用混合搜尋＋LLM 實際回答；回傳（題目, 回答, 是否正確）。"""
     settings = get_settings()
-    generate = build_generator(settings)
+    generate = paced(build_generator(settings), pacer=pacer)
+    # 題庫都是單輪問題，不會用到改寫
+    rewrite = paced(build_rewriter(settings), pacer=pacer)
 
-    def ask(question: EvalQuestion, *, attempts_left: int) -> list:
-        try:
-            return list(
-                answer_question(
-                    conn=conn,
-                    question=question.question,
-                    embed=embed,
-                    generate=generate,
-                    rerank=keep_order,
-                    role=EVALUATION_ROLE,
-                    top_k=settings.retrieval_top_k,
-                    min_score=settings.min_relevance_score,
-                )
+    def ask(question: EvalQuestion) -> list:
+        return list(
+            answer_question(
+                conn=conn,
+                question=question.question,
+                embed=embed,
+                generate=generate,
+                rewrite=rewrite,
+                rerank=keep_order,
+                role=EVALUATION_ROLE,
+                top_k=settings.retrieval_top_k,
+                min_score=settings.min_relevance_score,
             )
-        except LlmRateLimitError:
-            if attempts_left == 0:
-                raise
-            print(
-                f"{question.id}：超過頻率限制，{RATE_LIMIT_WAIT_SECONDS} 秒後重試", file=sys.stderr
-            )
-            time.sleep(RATE_LIMIT_WAIT_SECONDS)
-            return ask(question, attempts_left=attempts_left - 1)
+        )
 
     def judge(question: EvalQuestion) -> tuple[EvalQuestion, str, bool]:
-        events = ask(question, attempts_left=RATE_LIMIT_RETRIES)
+        events = ask(question)
         answer = "".join(e.text for e in events if isinstance(e, AnswerDelta))
         citations = next(e.citations for e in events if isinstance(e, AnswerCitations))
         said_no_answer = NO_ANSWER in answer
@@ -369,6 +413,130 @@ def llm_section(results: list[tuple[EvalQuestion, str, bool]], *, model: str) ->
     )
 
 
+@dataclass(frozen=True)
+class FollowUpResult:
+    followup: FollowUp
+    rewritten: str
+    # 策略名稱 → 答案切塊的名次（沒進前 RANK_DEPTH 名是 None）
+    ranks: dict[str, int | None]
+    in_context: dict[str, bool]
+
+
+def run_followups(
+    *, conn: psycopg.Connection, followups: Sequence[FollowUp], embed: Callable, pacer: Pacer
+) -> list[FollowUpResult]:
+    """比較三種拿去檢索的問題：追問原句、之前的問題接上追問、LLM 改寫後的問題。"""
+    settings = get_settings()
+    rewrite = paced(build_rewriter(settings), pacer=pacer)
+
+    def rewritten(followup: FollowUp) -> str:
+        message = build_rewrite_message(history=followup.history, question=followup.question)
+        text = "".join(item for item in rewrite(message) if isinstance(item, str))
+        return parse_rewritten(text, fallback=followup.question)
+
+    def run(followup: FollowUp) -> FollowUpResult:
+        standalone = rewritten(followup)
+        queries = dict(
+            zip(
+                FOLLOWUP_STRATEGIES,
+                (followup.question, concatenated_question(followup), standalone),
+                strict=True,
+            )
+        )
+        ranked = {
+            name: retrieve_hybrid(
+                conn=conn,
+                question=query,
+                embedding=embed([query])[0],
+                role=EVALUATION_ROLE,
+                limit=RANK_DEPTH,
+            )
+            for name, query in queries.items()
+        }
+        context = {
+            name: relevant_hits(hits, min_score=settings.min_relevance_score)[
+                : settings.retrieval_top_k
+            ]
+            for name, hits in ranked.items()
+        }
+        return FollowUpResult(
+            followup=followup,
+            rewritten=standalone,
+            ranks={
+                name: first_relevant_rank(hits, followup.evidence) for name, hits in ranked.items()
+            },
+            in_context={
+                name: any(is_relevant(hit, followup.evidence) for hit in hits)
+                for name, hits in context.items()
+            },
+        )
+
+    return [run(f) for f in followups]
+
+
+def followup_section(results: Sequence[FollowUpResult], *, model: str) -> str:
+    def row(name: str, category: str | None) -> str:
+        subset = [r for r in results if category in (None, r.followup.category)]
+        ranks = [r.ranks[name] for r in subset]
+        in_context = sum(r.in_context[name] for r in subset)
+        return (
+            f"| {name} | {percent(recall_at_k(ranks, k=1))} | {percent(recall_at_k(ranks, k=3))} | "
+            f"{mean_reciprocal_rank(ranks):.3f} | {in_context}/{len(subset)} |"
+        )
+
+    def table(category: str | None) -> list[str]:
+        return [
+            "| 拿去檢索的問題 | Recall@1 | Recall@3 | MRR | 答案切塊進入 prompt |",
+            "|---|---:|---:|---:|---:|",
+            *(row(name, category) for name in FOLLOWUP_STRATEGIES),
+        ]
+
+    categories = list(dict.fromkeys(r.followup.category for r in results))
+    counts = "、".join(
+        f"{c} {sum(r.followup.category == c for r in results)} 組" for c in categories
+    )
+    details = [
+        f"| {r.followup.id} | {r.followup.question} | {r.rewritten} | "
+        + " | ".join(str(r.ranks[name] or "—") for name in FOLLOWUP_STRATEGIES)
+        + " |"
+        for r in results
+    ]
+    return "\n".join(
+        [
+            FOLLOWUP_HEADING,
+            "",
+            "由 `scripts/evaluate.py --followups` 產生。"
+            f"題庫 `eval/followups.toml` 共 {len(results)} 組對話"
+            f"（{counts}），改寫用 `{model}`；檢索都是混合搜尋，沒有開重排序。",
+            "",
+            "### 全部",
+            "",
+            *table(None),
+            "",
+            *(
+                line
+                for category in categories
+                for line in (f"### {category}", "", *table(category), "")
+            ),
+            "### 每一題",
+            "",
+            "| 題號 | 追問 | 改寫後 | "
+            + " | ".join(f"{n}名次" for n in FOLLOWUP_STRATEGIES)
+            + " |",
+            "|---|---|---|" + "---:|" * len(FOLLOWUP_STRATEGIES),
+            *details,
+            "",
+        ]
+    )
+
+
+def replace_section(*, report: str, heading: str, section: str) -> str:
+    """把報告裡從 heading 開始到結尾的那一節換掉；沒有這一節就接在最後。這一節固定放最後。"""
+    start = report.find(f"\n{heading}\n")
+    kept = report if start == -1 else report[: start + 1]
+    return f"{kept.rstrip()}\n\n{section}"
+
+
 def write_report(*, path: Path, lines: Sequence[str]) -> None:
     report = "\n".join(lines)
     path.write_text(report, encoding="utf-8", newline="\n")
@@ -379,6 +547,17 @@ def write_report(*, path: Path, lines: Sequence[str]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
+    parser.add_argument(
+        "--followups",
+        action="store_true",
+        help="只評估多輪追問的檢索（用 LLM 改寫追問），更新 eval/results.md 的最後一節",
+    )
+    parser.add_argument(
+        "--rpm",
+        type=int,
+        default=DEFAULT_REQUESTS_PER_MINUTE,
+        help=f"每分鐘最多呼叫幾次 LLM（預設 {DEFAULT_REQUESTS_PER_MINUTE}）",
     )
     parser.add_argument(
         "--llm",
@@ -404,9 +583,27 @@ def main() -> None:
                 file=sys.stderr,
             )
         chunk_count = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+        pacer = Pacer(args.rpm)
+
+        if args.followups:
+            followups = parse_followups(tomllib.loads(FOLLOWUPS_FILE.read_text(encoding="utf-8")))
+            section = followup_section(
+                run_followups(
+                    conn=conn, followups=followups, embed=lambda t: embed(texts=t), pacer=pacer
+                ),
+                model=model_name(settings),
+            )
+            existing = RESULTS_FILE.read_text(encoding="utf-8")
+            write_report(
+                path=RESULTS_FILE,
+                lines=[replace_section(report=existing, heading=FOLLOWUP_HEADING, section=section)],
+            )
+            return
 
         if args.llm:
-            llm_results = run_llm(conn=conn, questions=questions, embed=lambda t: embed(texts=t))
+            llm_results = run_llm(
+                conn=conn, questions=questions, embed=lambda t: embed(texts=t), pacer=pacer
+            )
             write_report(
                 path=LLM_RESULTS_FILE,
                 lines=[

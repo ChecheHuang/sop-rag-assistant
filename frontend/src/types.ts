@@ -59,13 +59,20 @@ export type ToolStep = {
 
 export type AnswerEvent =
   | { type: 'delta'; text: string }
+  /** 有之前的對話時，追問改寫成、實際拿去檢索的問題 */
+  | { type: 'rewritten'; question: string }
   | { type: 'tool'; step: ToolStep }
   | { type: 'citations'; citations: Citation[] }
   | { type: 'error'; message: string }
 
+/** 送給後端的前幾輪對話；後端不存對話，追問要看的前文每次都由前端帶 */
+export type HistoryTurn = { question: string; answer: string }
+
 export type Turn = {
   id: number
   question: string
+  /** 追問改寫後實際拿去檢索的問題；單輪問答與助理模式沒有 */
+  rewrittenQuestion?: string
   answer: string
   steps: ToolStep[]
   citations: Citation[]
@@ -90,6 +97,7 @@ export type AskLog = {
   tools: { name: string; is_error: boolean }[]
   input_tokens: number | null
   output_tokens: number | null
+  rewritten_question: string | null
 }
 
 export type AskLogPage = { total: number; items: AskLog[] }

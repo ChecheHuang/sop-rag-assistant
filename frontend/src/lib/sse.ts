@@ -26,6 +26,7 @@ const parseBlock = (block: string): RawEvent => {
 export const toAnswerEvent = ({ event, data }: RawEvent): AnswerEvent | null => {
   const payload = JSON.parse(data)
   if (event === 'delta') return { type: 'delta', text: payload.text }
+  if (event === 'rewritten') return { type: 'rewritten', question: payload.question }
   if (event === 'tool') {
     const { name, arguments: args, summary, is_error: isError, proposal } = payload
     return {

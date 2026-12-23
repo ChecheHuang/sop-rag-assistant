@@ -3,6 +3,7 @@ import type {
   AnswerEvent,
   AskLogPage,
   DocumentInfo,
+  HistoryTurn,
   Mode,
   UsageSummary,
   User,
@@ -94,15 +95,17 @@ export const listAskLogs = async ({ page, pageSize }: { page: number; pageSize: 
 export const askQuestion = async ({
   mode,
   question,
+  history,
   onEvent,
   signal,
 }: {
   mode: Mode
   question: string
+  history: HistoryTurn[]
   onEvent: (event: AnswerEvent) => void
   signal?: AbortSignal
 }): Promise<void> => {
-  const response = await postJson(mode === 'agent' ? '/agent' : '/ask', { question }, signal)
+  const response = await postJson(mode === 'agent' ? '/agent' : '/ask', { question, history }, signal)
   if (!response.body) throw new Error('瀏覽器不支援串流回應')
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   const readAll = async (buffer: string): Promise<void> => {

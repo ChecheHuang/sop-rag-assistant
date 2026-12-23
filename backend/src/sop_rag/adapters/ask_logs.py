@@ -9,7 +9,8 @@ from sop_rag.domain.ask_log import AskContext, AskLog, ToolUse
 
 CONTEXT_COLUMNS = "asked_at, username, role, mode, provider, model, question"
 RESULT_COLUMNS = (
-    "status, error, total_ms, first_text_ms, llm_calls, tools, input_tokens, output_tokens"
+    "status, error, total_ms, first_text_ms, llm_calls, tools, input_tokens, output_tokens,"
+    " rewritten_question"
 )
 
 
@@ -18,7 +19,7 @@ def insert(*, conn: psycopg.Connection, log: AskLog) -> None:
         f"INSERT INTO ask_logs ({CONTEXT_COLUMNS}, {RESULT_COLUMNS})"
         " VALUES (%(asked_at)s, %(username)s, %(role)s, %(mode)s, %(provider)s, %(model)s,"
         " %(question)s, %(status)s, %(error)s, %(total_ms)s, %(first_text_ms)s, %(llm_calls)s,"
-        " %(tools)s, %(input_tokens)s, %(output_tokens)s)",
+        " %(tools)s, %(input_tokens)s, %(output_tokens)s, %(rewritten_question)s)",
         {**vars(log.context), **vars(log), "tools": Jsonb([vars(tool) for tool in log.tools])},
     )
 
@@ -47,7 +48,7 @@ def count(conn: psycopg.Connection) -> int:
 def _ask_log(row: tuple) -> AskLog:
     context_size = len(CONTEXT_COLUMNS.split(", "))
     status, error, total_ms, first_text_ms, llm_calls, tools, *tokens = row[context_size:]
-    input_tokens, output_tokens = tokens
+    input_tokens, output_tokens, rewritten_question = tokens
     return AskLog(
         context=AskContext(*row[:context_size]),
         status=status,
@@ -58,4 +59,5 @@ def _ask_log(row: tuple) -> AskLog:
         tools=tuple(ToolUse(**tool) for tool in tools),
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        rewritten_question=rewritten_question,
     )

@@ -13,8 +13,10 @@ from sop_rag.api.main import (
     get_ask_log_saver,
     get_embedder,
     get_generator,
+    get_rewriter,
 )
 from sop_rag.config import get_settings
+from sop_rag.domain.conversation import MAX_HISTORY_TURNS
 from sop_rag.domain.prompting import NO_ANSWER
 from sop_rag.domain.tools import ModelTurn, TokenUsage, ToolCall
 from sop_rag.services.agent import AgentChat
@@ -42,7 +44,13 @@ def parse_sse(body: str) -> list[tuple[str, object]]:
 @pytest.fixture
 def client(admin, headers_for):
     prompts = []
+    rewrites = []
     logs = []
+
+    def fake_rewrite(user_message):
+        rewrites.append(user_message)
+        yield "潤滑油多久換一次？"
+        yield TokenUsage(input_tokens=80, output_tokens=8)
 
     def fake_generate(user_message):
         prompts.append(user_message)
@@ -52,6 +60,7 @@ def client(admin, headers_for):
 
     app.dependency_overrides[get_embedder] = lambda: fake_embed
     app.dependency_overrides[get_generator] = lambda: fake_generate
+    app.dependency_overrides[get_rewriter] = lambda: fake_rewrite
     # 問答紀錄收在清單裡，不寫進開發用的資料庫；真的寫入由 test_ask_logs_api.py 測
     app.dependency_overrides[get_ask_log_saver] = lambda: logs.append
     test_client = TestClient(app, headers=headers_for(admin))
@@ -60,6 +69,7 @@ def client(admin, headers_for):
         files={"file": (PREFIX + "保養.md", "# 保養\n\n潤滑油每 500 小時更換".encode())},
     )
     test_client.prompts = prompts
+    test_client.rewrites = rewrites
     test_client.logs = logs
     yield test_client
     app.dependency_overrides.clear()
@@ -68,8 +78,9 @@ def client(admin, headers_for):
         conn.execute("DELETE FROM work_orders WHERE description LIKE %s", (PREFIX + "%",))
 
 
-def ask(client, question, *, path="/ask", headers=None):
-    response = client.post(path, json={"question": question}, headers=headers)
+def ask(client, question, *, path="/ask", headers=None, history=None):
+    body = {"question": question, **({"history": history} if history is not None else {})}
+    response = client.post(path, json=body, headers=headers)
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
     return parse_sse(response.text)
@@ -237,3 +248,70 @@ def test_work_order_endpoint_checks_permission_and_arguments(client, staff, head
     assert forbidden.status_code == 403 and "沒有開維修單的權限" in forbidden.json()["detail"]
     assert invalid.status_code == 422
     assert unknown.status_code == 409 and "機台主檔沒有 CNC-Z99" in unknown.json()["detail"]
+
+
+HISTORY = [{"question": "CNC-A01 要保養什麼？", "answer": "要更換潤滑油 [1]。"}]
+
+
+def test_single_question_does_not_call_the_rewriter(client):
+    events = ask(client, "潤滑油多久換？")
+
+    assert "rewritten" not in [name for name, _ in events]
+    assert client.rewrites == []
+    assert client.logs[0].rewritten_question is None
+
+
+def test_follow_up_is_rewritten_and_retrieval_uses_the_rewritten_question(client):
+    # 追問帶「無關」：原句拿去檢索會被門檻擋下，改寫後的問題才找得到切塊
+    events = ask(client, "那無關的那個呢？", history=HISTORY)
+
+    assert events[0] == ("rewritten", {"question": "潤滑油多久換一次？"})
+    assert events[-1][0] == "citations" and events[-1][1][0]["filename"] == PREFIX + "保養.md"
+    assert "CNC-A01 要保養什麼？" in client.rewrites[0]
+    assert "<question>那無關的那個呢？</question>" in client.rewrites[0]
+    # 回答時也附上歷史，問題用改寫後的版本、原話附在後面
+    assert "<history>" in client.prompts[0]
+    assert "問題：潤滑油多久換一次？（使用者原本的說法：那無關的那個呢？）" in client.prompts[0]
+    (log,) = client.logs
+    assert log.context.question == "那無關的那個呢？"
+    assert log.rewritten_question == "潤滑油多久換一次？"
+    # 改寫也算一次 LLM 呼叫，token 一起加總
+    assert (log.llm_calls, log.input_tokens, log.output_tokens) == (2, 380, 23)
+
+
+def test_rewrite_failure_is_sent_as_error_event(client):
+    def failing_rewrite(user_message):
+        raise llm.LlmError("Gemini API 暫時無法使用（HTTP 503）")
+        yield
+
+    app.dependency_overrides[get_rewriter] = lambda: failing_rewrite
+
+    events = ask(client, "那 B 呢？", history=HISTORY)
+
+    assert events == [("error", {"message": "Gemini API 暫時無法使用（HTTP 503）"})]
+    assert client.prompts == []
+
+
+def test_history_longer_than_the_limit_is_rejected(client):
+    history = HISTORY * (MAX_HISTORY_TURNS + 1)
+
+    response = client.post("/ask", json={"question": "那 B 呢？", "history": history})
+
+    assert response.status_code == 422
+
+
+def test_agent_gets_the_history_in_its_first_message(client):
+    started = []
+    chat = scripted_chat((["好的。"], []))
+    app.dependency_overrides[get_agent_chat] = lambda: AgentChat(
+        start=lambda question: started.append(question) or [question],
+        stream_turn=chat.stream_turn,
+        extend=chat.extend,
+    )
+
+    events = ask(client, "那它多久換一次？", path="/agent", history=HISTORY)
+
+    assert [name for name, _ in events] == ["delta", "citations"]
+    assert started[0].startswith("<history>")
+    assert "CNC-A01 要保養什麼？" in started[0] and started[0].endswith("問題：那它多久換一次？")
+    assert client.rewrites == []

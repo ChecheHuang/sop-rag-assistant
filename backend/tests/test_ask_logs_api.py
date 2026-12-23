@@ -36,6 +36,7 @@ LOG = AskLog(
     ),
     input_tokens=None,
     output_tokens=None,
+    rewritten_question="上週哪一台 AOI 的實際良率最低？",
 )
 
 
@@ -78,6 +79,7 @@ def test_saved_log_can_be_read_back_newest_first(client):
         ],
         "input_tokens": None,
         "output_tokens": None,
+        "rewritten_question": "上週哪一台 AOI 的實際良率最低？",
     }
 
 

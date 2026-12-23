@@ -15,6 +15,7 @@ from sop_rag.domain.events import (
     AnswerEvent,
     LlmFinished,
     LlmStarted,
+    QuestionRewritten,
 )
 from sop_rag.domain.prompting import NO_ANSWER
 
@@ -69,6 +70,8 @@ class AskLog:
     # 供應商沒給、或有一次呼叫中途失敗時是 None：只加總拿得到的部分會讓人以為用量比較少
     input_tokens: int | None
     output_tokens: int | None
+    # 有之前的對話時，追問改寫成、實際拿去檢索的問題；單輪問答與助理模式是 None
+    rewritten_question: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +125,9 @@ def build_ask_log(
         ),
         input_tokens=_total([u.input_tokens for u in usages]) if is_complete else None,
         output_tokens=_total([u.output_tokens for u in usages]) if is_complete else None,
+        rewritten_question=next(
+            (e.question for e in happened if isinstance(e, QuestionRewritten)), None
+        ),
     )
 
 

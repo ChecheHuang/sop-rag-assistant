@@ -7,6 +7,7 @@ from datetime import date
 from sop_rag.adapters.llm import LlmError
 from sop_rag.config import Settings
 from sop_rag.domain.auth import User
+from sop_rag.domain.conversation import HistoryTurn, agent_question, recent_history
 from sop_rag.domain.events import (
     AgentToolStep,
     AnswerCitations,
@@ -55,15 +56,21 @@ def build_agent_chat(
 
 
 def run_agent(
-    *, question: str, chat: AgentChat, execute: ToolExecutor, max_turns: int = MAX_TURNS
+    *,
+    question: str,
+    history: Sequence[HistoryTurn] = (),
+    chat: AgentChat,
+    execute: ToolExecutor,
+    max_turns: int = MAX_TURNS,
 ) -> Iterator[AnswerEvent]:
-    history = chat.start(question)
+    # 之前的對話只用文字帶進第一則訊息：上一輪的工具呼叫與結果不重放，規定要它重新查
+    messages = chat.start(agent_question(history=recent_history(history), question=question))
     hits: Sequence[Hit] = []
     answer: list[str] = []
     for _ in range(max_turns):
         turn = None
         yield LlmStarted()
-        for item in chat.stream_turn(history):
+        for item in chat.stream_turn(messages):
             if isinstance(item, ModelTurn):
                 turn = item
             else:
@@ -92,5 +99,5 @@ def run_agent(
             # 模型在呼叫工具前講的話（「我先查一下」）跟後面的回答分段，不要黏在一起
             answer.append("\n\n")
             yield AnswerDelta("\n\n")
-        history = chat.extend(history=history, turn=turn, outcomes=outcomes)
+        messages = chat.extend(history=messages, turn=turn, outcomes=outcomes)
     raise LlmError(f"助理用了 {max_turns} 輪還沒完成，已停止。請把問題拆小一點再試")

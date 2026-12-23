@@ -8,7 +8,7 @@ import psycopg
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 from sop_rag.adapters import ask_logs, db, document_store, embedding, llm
 from sop_rag.adapters.document_store import StoredDocument
@@ -35,7 +35,14 @@ from sop_rag.domain.auth import (
     can,
     document_audience,
 )
-from sop_rag.domain.events import AgentToolStep, AnswerCitations, AnswerDelta, AnswerEvent
+from sop_rag.domain.conversation import MAX_HISTORY_ANSWER_CHARS, MAX_HISTORY_TURNS, HistoryTurn
+from sop_rag.domain.events import (
+    AgentToolStep,
+    AnswerCitations,
+    AnswerDelta,
+    AnswerEvent,
+    QuestionRewritten,
+)
 from sop_rag.domain.prompting import Citation
 from sop_rag.domain.work_orders import (
     InvalidWorkOrderError,
@@ -49,7 +56,7 @@ from sop_rag.services.agent import AgentChat, build_agent_chat, run_agent
 from sop_rag.services.answering import answer_question
 from sop_rag.services.aoi_reports import AoiReports, build_aoi_reports
 from sop_rag.services.ask_logging import AskLogSaver, build_ask_log_saver, with_ask_log
-from sop_rag.services.generation import Generator, build_generator, model_name
+from sop_rag.services.generation import Generator, build_generator, build_rewriter, model_name
 from sop_rag.services.ingestion import (
     Embedder,
     InvalidDocumentError,
@@ -126,6 +133,10 @@ def get_reranker() -> Reranker:
 
 def get_generator() -> Generator:
     return build_generator(get_settings())
+
+
+def get_rewriter() -> Generator:
+    return build_rewriter(get_settings())
 
 
 def get_aoi_reports() -> AoiReports | None:
@@ -312,10 +323,22 @@ def create_work_order(body: WorkOrderIn, conn: Conn, user: OrderCreator) -> Work
     return WorkOrderOut.of(created)
 
 
+Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class HistoryTurnIn(BaseModel):
+    question: Question
+    # 回答被截斷的長度跟 render_history 一致；更長的直接擋下，不默默截掉使用者送來的內容
+    answer: Annotated[str, StringConstraints(max_length=MAX_HISTORY_ANSWER_CHARS)]
+
+
 class AskIn(BaseModel):
-    question: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
-    ]
+    question: Question
+    # 之前幾輪的問答，舊的在前。後端不存對話，追問要看的前文由前端每次帶來
+    history: Annotated[list[HistoryTurnIn], Field(max_length=MAX_HISTORY_TURNS)] = []
+
+    def history_turns(self) -> tuple[HistoryTurn, ...]:
+        return tuple(HistoryTurn(question=t.question, answer=t.answer) for t in self.history)
 
 
 class CitationOut(BaseModel):
@@ -349,16 +372,20 @@ def ask(
     rerank: Rerank,
     user: CurrentUser,
     generate: Annotated[Generator, Depends(get_generator)],
+    rewrite: Annotated[Generator, Depends(get_rewriter)],
     save_log: SaveAskLog,
     cleanup: Cleanup,
 ) -> Iterator[ServerSentEvent]:
-    """SSE：一連串 delta（回答文字），最後一個 citations（引用的切塊）；出錯時送 error。"""
+    """SSE：有歷史時先送 rewritten（改寫後拿去檢索的問題），接著一連串 delta（回答文字），
+    最後一個 citations（引用的切塊）；出錯時送 error。"""
     settings = get_settings()
     events = answer_question(
         conn=conn,
         question=body.question,
+        history=body.history_turns(),
         embed=embed,
         generate=generate,
+        rewrite=rewrite,
         rerank=rerank,
         role=user.role,
         top_k=settings.retrieval_top_k,
@@ -393,7 +420,9 @@ def agent(
         top_k=settings.retrieval_top_k,
         min_score=settings.min_relevance_score,
     )
-    events = run_agent(question=body.question, chat=chat, execute=execute)
+    events = run_agent(
+        question=body.question, history=body.history_turns(), chat=chat, execute=execute
+    )
     logged = _logged(events=events, user=user, mode=AGENT, question=body.question, save=save_log)
     yield from _as_sse(cleanup.enter_context(closing(logged)))
 
@@ -424,6 +453,8 @@ def _as_sse(events: Iterator[AnswerEvent]) -> Iterator[ServerSentEvent]:
             match event:
                 case AnswerDelta(text=text):
                     yield ServerSentEvent(event="delta", data={"text": text})
+                case QuestionRewritten(question=question):
+                    yield ServerSentEvent(event="rewritten", data={"question": question})
                 case AgentToolStep(
                     call=call, summary=summary, is_error=is_error, proposal=proposal
                 ):
@@ -467,6 +498,7 @@ class AskLogOut(BaseModel):
     tools: list[ToolUseOut]
     input_tokens: int | None
     output_tokens: int | None
+    rewritten_question: str | None
 
     @classmethod
     def of(cls, log: AskLog) -> "AskLogOut":
