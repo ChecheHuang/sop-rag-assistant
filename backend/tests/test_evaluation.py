@@ -43,7 +43,7 @@ def test_mrr_averages_reciprocal_ranks_with_misses_as_zero():
 
 
 def test_question_bank_evidence_exists_in_sample_chunks():
-    """每個 evidence 都要出現在範例檔切出來的某個切塊裡，避免改了範例或切塊規則卻忘了改題庫。"""
+    """每個 evidence 都要出現在預設資料切出來的某個切塊裡，避免改了文件或切塊規則卻忘了改題庫。"""
     questions = parse_questions(
         tomllib.loads((ROOT / "eval" / "questions.toml").read_text(encoding="utf-8"))
     )
@@ -52,7 +52,7 @@ def test_question_bank_evidence_exists_in_sample_chunks():
             c.content
             for c in chunk_sections(parse_document(filename=path.name, data=path.read_bytes()))
         ]
-        for path in seed_files([ROOT / "samples"])
+        for path in seed_files([ROOT / "samples", ROOT / "library"])
     }
     missing = [
         (q.id, e.text)

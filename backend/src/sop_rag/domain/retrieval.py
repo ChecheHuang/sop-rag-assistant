@@ -23,6 +23,8 @@ class Hit:
     score: float
     # 切塊裡出現了幾個問題中的代碼（關鍵字搜尋才會填）
     matched_terms: int = 0
+    # 重排序模型給的相關分數（0～1）；沒有重排序時是 None
+    rerank_score: float | None = None
 
 
 def extract_terms(question: str) -> list[str]:
@@ -55,6 +57,12 @@ def reciprocal_rank_fusion(rankings: Sequence[Sequence[Hit]], *, k: int = RRF_K)
     ranked_hits = [(rank, hit) for ranking in rankings for rank, hit in enumerate(ranking, start=1)]
     fused = reduce(add, ranked_hits, {})
     return [hit for _, hit in sorted(fused.values(), key=lambda pair: pair[0], reverse=True)]
+
+
+def rerank_by_scores(*, hits: Sequence[Hit], scores: Sequence[float]) -> list[Hit]:
+    """依重排序模型的分數由高到低重新排列；同分時維持原本的先後。"""
+    scored = [replace(hit, rerank_score=score) for hit, score in zip(hits, scores, strict=True)]
+    return sorted(scored, key=lambda hit: hit.rerank_score, reverse=True)
 
 
 def relevant_hits(hits: Sequence[Hit], *, min_score: float) -> list[Hit]:

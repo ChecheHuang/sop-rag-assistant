@@ -223,3 +223,189 @@ question = "出差旅費要怎麼報銷？"
 id = "n08"
 category = "無答案"
 question = "INJ-B05 的採購價格是多少？"
+
+# ── 讀書筆記 ──────────────────────────────────────
+# 出自 library/ 的讀書筆記。問法刻意跟原文用不同的詞，而且好幾本都談到複利、習慣、決策，
+# 用來看檢索能不能在主題相近的文件之間挑對切塊。
+
+[[questions]]
+id = "b01"
+category = "讀書筆記"
+question = "為什麼大家會覺得搭飛機出事的機率比實際高？"
+evidence = [{ file = "快思慢想-讀書筆記.md", text = "新聞常報導的風險" }]
+
+[[questions]]
+id = "b02"
+category = "讀書筆記"
+question = "談價錢時先喊價的人為什麼比較有利？"
+evidence = [{ file = "快思慢想-讀書筆記.md", text = "先看到的數字會拉著後面的估計走" }]
+
+[[questions]]
+id = "b03"
+category = "讀書筆記"
+question = "表現很差被罵之後就進步了，是責罵有效嗎？"
+evidence = [{ file = "快思慢想-讀書筆記.md", text = "下一次通常會比較接近平均" }]
+
+[[questions]]
+id = "b04"
+category = "讀書筆記"
+question = "算兩位數乘法時，大腦用的是哪一種思考方式？"
+evidence = [{ file = "快思慢想-讀書筆記.md", text = "心算 17 乘以 24" }]
+
+[[questions]]
+id = "b05"
+category = "讀書筆記"
+question = "巴菲特的錢大部分是幾歲以後才賺到的？"
+evidence = [{ file = "致富心態-讀書筆記.md", text = "六十五歲之後累積的" }]
+
+[[questions]]
+id = "b06"
+category = "讀書筆記"
+question = "想把更多收入存下來，最有效的做法是什麼？"
+evidence = [{ file = "致富心態-讀書筆記.md", text = "提高儲蓄率最有效的方法是降低慾望" }]
+
+[[questions]]
+id = "b07"
+category = "讀書筆記"
+question = "有錢最大的好處是什麼？"
+evidence = [{ file = "致富心態-讀書筆記.md", text = "金錢能給的最大紅利" }]
+
+[[questions]]
+id = "b08"
+category = "讀書筆記"
+question = "每天只改善一點點，持續一年會差多少？"
+evidence = [{ file = "原子習慣-讀書筆記.md", text = "一年後大約是原來的三十七倍" }]
+
+[[questions]]
+id = "b09"
+category = "讀書筆記"
+question = "剛開始培養一個新習慣，應該從多小的動作做起？"
+evidence = [{ file = "原子習慣-讀書筆記.md", text = "兩分鐘法則" }]
+
+[[questions]]
+id = "b10"
+category = "讀書筆記"
+question = "怎麼利用每天本來就會做的事來帶出新的行為？"
+evidence = [{ file = "原子習慣-讀書筆記.md", text = "習慣堆疊" }]
+
+[[questions]]
+id = "b11"
+category = "讀書筆記"
+question = "要達成想要的目標，有哪幾個固定的階段？"
+evidence = [{ file = "原則-讀書筆記.md", text = "重複這五個步驟" }]
+
+[[questions]]
+id = "b12"
+category = "讀書筆記"
+question = "什麼東西最容易讓人看不清楚自己的錯誤？"
+evidence = [{ file = "原則-讀書筆記.md", text = "人有兩個最大的障礙" }]
+
+[[questions]]
+id = "b13"
+category = "讀書筆記"
+question = "有哪些方法可以讓同樣的努力產生好幾倍的成果？"
+evidence = [{ file = "納瓦爾寶典-讀書筆記.md", text = "共有三種" }]
+
+[[questions]]
+id = "b14"
+category = "讀書筆記"
+question = "挑長期合作的夥伴要看哪些特質？"
+evidence = [{ file = "納瓦爾寶典-讀書筆記.md", text = "選合作對象看三件事" }]
+
+[[questions]]
+id = "b15"
+category = "讀書筆記"
+question = "追求有錢和追求社會排名有什麼不一樣？"
+evidence = [{ file = "納瓦爾寶典-讀書筆記.md", text = "追求財富是正和遊戲" }]
+
+[[questions]]
+id = "b16"
+category = "讀書筆記"
+question = "朝九晚五的上班族適合怎麼安排專注做事的時間？"
+evidence = [{ file = "深度工作力-讀書筆記.md", text = "節奏式" }]
+
+[[questions]]
+id = "b17"
+category = "讀書筆記"
+question = "一直在不同任務之間切來切去，為什麼做事會變慢？"
+evidence = [{ file = "深度工作力-讀書筆記.md", text = "注意力殘留" }]
+
+[[questions]]
+id = "b18"
+category = "讀書筆記"
+question = "只懂一個領域的人看問題會有什麼毛病？"
+evidence = [{ file = "窮查理的普通常識-讀書筆記.md", text = "只會一門學科的人" }]
+
+[[questions]]
+id = "b19"
+category = "讀書筆記"
+question = "遇到自己不懂的投資機會應該怎麼處理？"
+evidence = [{ file = "窮查理的普通常識-讀書筆記.md", text = "圈外的事要嘛先學會，要嘛不碰" }]
+
+[[questions]]
+id = "b20"
+category = "讀書筆記"
+question = "很便宜的普通公司和價格合理的優質公司，該選哪一個？"
+evidence = [{ file = "窮查理的普通常識-讀書筆記.md", text = "用合理的價格買一家很棒的公司" }]
+
+[[questions]]
+id = "b21"
+category = "讀書筆記"
+question = "函式偷偷用了參數以外的變數，這叫什麼？"
+evidence = [{ file = "簡約的軟體開發思維-讀書筆記.md", text = "隱性輸入：函式讀取了參數以外的東西" }]
+
+[[questions]]
+id = "b22"
+category = "讀書筆記"
+question = "要改一個陣列又不想影響到原本那一份，該怎麼做？"
+evidence = [{ file = "簡約的軟體開發思維-讀書筆記.md", text = "寫入時複製" }]
+
+# ── 限閱文件（維修費用核決權限，MF-21）────────────
+# 評估用看得到全部文件的角色跑；g03（報廢金額）跟這份文件的「廠長核准」容易混淆。
+
+[[questions]]
+id = "g15"
+category = "一般"
+question = "設備工程師可以自己決定的維修金額上限是多少？"
+evidence = [{ file = "維修費用核決權限.md", text = "設備工程師自行核定" }]
+
+[[questions]]
+id = "g16"
+category = "一般"
+question = "半夜設備故障找不到主管，值班的人最多可以先花多少錢修？"
+evidence = [{ file = "維修費用核決權限.md", text = "上限 30,000 元" }]
+
+[[questions]]
+id = "g17"
+category = "一般"
+question = "什麼情況下可以把設備交給外面的廠商修？"
+evidence = [{ file = "維修費用核決權限.md", text = "廠內沒有該零件的更換治具" }]
+
+[[questions]]
+id = "t15"
+category = "專有名詞"
+question = "MF-14 是什麼表單？"
+evidence = [{ file = "維修費用核決權限.md", text = "備品領用表（MF-14）" }]
+
+[[questions]]
+id = "t16"
+category = "專有名詞"
+question = "不在 PU-07 裡的廠商可以用嗎？"
+evidence = [{ file = "維修費用核決權限.md", text = "合格廠商名冊（PU-07）" }]
+
+# ── 無答案（接近文件主題，但文件沒寫）──────────────
+
+[[questions]]
+id = "n09"
+category = "無答案"
+question = "股票的本益比要怎麼算？"
+
+[[questions]]
+id = "n10"
+category = "無答案"
+question = "番茄鐘工作法一次要專注幾分鐘？"
+
+[[questions]]
+id = "n11"
+category = "無答案"
+question = "外包維修的發票要在幾天內送到會計課？"

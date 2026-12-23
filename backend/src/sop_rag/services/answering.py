@@ -8,7 +8,7 @@ import psycopg
 from sop_rag.domain.prompting import NO_ANSWER, Citation, build_user_message, citations_for
 from sop_rag.services.generation import Generator
 from sop_rag.services.ingestion import Embedder
-from sop_rag.services.retrieval import find_relevant_hits
+from sop_rag.services.retrieval import Reranker, find_relevant_hits
 
 
 @dataclass(frozen=True)
@@ -30,12 +30,19 @@ def answer_question(
     question: str,
     embed: Embedder,
     generate: Generator,
+    rerank: Reranker,
     role: str,
     top_k: int,
     min_score: float,
 ) -> Iterator[AnswerEvent]:
     hits = find_relevant_hits(
-        conn=conn, question=question, embed=embed, role=role, top_k=top_k, min_score=min_score
+        conn=conn,
+        question=question,
+        embed=embed,
+        rerank=rerank,
+        role=role,
+        top_k=top_k,
+        min_score=min_score,
     )
     if not hits:
         # 沒有夠相關的切塊就不呼叫 Claude：省錢，也杜絕模型自己編答案

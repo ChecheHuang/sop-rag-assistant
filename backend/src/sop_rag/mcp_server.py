@@ -20,6 +20,7 @@ from sop_rag.domain.tools import (
     TOOL_SPECS,
     ToolCall,
 )
+from sop_rag.services.retrieval import build_reranker
 from sop_rag.services.tools import build_executor, commit_order
 
 DESCRIPTIONS = {spec.name: spec.description for spec in TOOL_SPECS}
@@ -38,6 +39,7 @@ def _run(name: str, arguments: dict[str, object]) -> str:
             raise ToolError(f"找不到 MCP_USERNAME 指定的帳號：{settings.mcp_username}")
         execute = build_executor(
             conn=conn,
+            rerank=build_reranker(settings),
             user=stored.user,
             submit_order=commit_order(conn=conn, user=stored.user),
             embed=lambda texts: embedding.embed_texts(

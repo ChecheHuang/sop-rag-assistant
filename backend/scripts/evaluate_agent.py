@@ -37,6 +37,7 @@ from sop_rag.services.agent import AgentToolStep, build_agent_chat, run_agent
 from sop_rag.services.answering import AnswerDelta
 from sop_rag.services.generation import model_name
 from sop_rag.services.ingestion import Embedder
+from sop_rag.services.retrieval import build_reranker
 from sop_rag.services.tools import build_executor, draft_order
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +59,7 @@ def run_case(
         execute=build_executor(
             conn=conn,
             embed=embed,
+            rerank=build_reranker(settings),
             user=user,
             submit_order=draft_order(conn=conn),
             top_k=settings.retrieval_top_k,

@@ -8,7 +8,7 @@ SOP 文件問答助理：上傳 PDF／Excel／Word／Markdown，以自然語言�
 
 - 後端：Python 3.12、uv、FastAPI、pytest
 - 資料庫：PostgreSQL＋pgvector（向量）＋pg_trgm（關鍵字），Docker Compose 啟動
-- Embedding：本機 bge-m3（sentence-transformers），維度 1024
+- Embedding：本機 bge-m3（sentence-transformers），維度 1024；選用的重排序（`RERANKER_MODEL`，例如 `BAAI/bge-reranker-v2-m3`，預設不開）
 - LLM：Claude，預設 `claude-haiku-5-5`，可用環境變數切換成 `claude-sonnet-5-5`；`LLM_PROVIDER=gemini` 改用 Gemini（`adapters/gemini.py`，預設 `gemini-3.5-flash-lite`）；`LLM_PROVIDER=ollama` 改用地端模型（`adapters/ollama.py`，預設 `qwen2.5:7b`，`docker compose --profile local-llm up -d` 啟動）
 - 前端：React＋Vite＋TypeScript
 
@@ -25,7 +25,8 @@ uv run pytest                           # 全部測試；-m "not db" 跳過要�
 uv run ruff format . && uv run ruff check .
 uv run uvicorn sop_rag.api.main:app --reload --port 8080   # 這台 Windows 的 8000 埠被系統保留，改用 8080
 uv run python scripts/make_samples.py   # 重新產生 samples/ 的虛構 PDF／Word／Excel（Markdown 是手寫的）
-uv run python scripts/evaluate.py       # 評估檢索品質（純向量 vs 混合），寫入 eval/results.md；--llm 另外用 Claude 實際回答
+uv run python scripts/evaluate.py       # 評估檢索（純向量／混合／重排序、切塊大小），寫入 eval/results.md；CPU 上約 40 分鐘
+uv run python scripts/evaluate.py --llm # 改用 LLM 實際回答每一題，寫入 eval/llm_results.md；需要 API 金鑰
 uv run python scripts/evaluate_agent.py # 評估助理模式（工具選擇、不該開單的情況），寫入 eval/agent_results.md；需要 API 金鑰
 uv run python -m sop_rag.mcp_server     # MCP server（stdio），工具與 /agent 共用
 
@@ -50,6 +51,6 @@ npm run build && npm run lint
 - 兩個以上參數一律用具名參數（Python 用 keyword-only，`def f(*, a, b)`）。
 - 只在複雜邏輯加註解，註解寫「為什麼」，用正體中文；README 也用正體中文。
 - `samples/` 只放自己寫的虛構文件，不放任何真實公司的資料。
-- `library/` 放讀書筆記：只放用自己的話改寫的重點，不放書的原文。它跟 `samples/` 一起是預設資料（`python -m sop_rag.seed`，資料庫沒有文件時才匯入）。`eval/results.md` 的數字是只有 `samples/` 時量的，重跑 `evaluate.py` 前先把 `library/` 的文件從資料庫刪掉，否則無答案題的門檻數字會不同。
+- `library/` 放讀書筆記：只放用自己的話改寫的重點，不放書的原文。它跟 `samples/` 一起是預設資料（`python -m sop_rag.seed`，資料庫沒有文件時才匯入），也是評估用的文件：`evaluate.py` 會重新匯入這兩個資料夾，資料庫裡有其他文件時會提醒。改了這兩個資料夾的內容要重跑評估並更新 README 的數字。
 - API key 放 `.env`，建立專案時就把 `.env` 加進 `.gitignore`，不要 commit。
 - commit 一律用 GitHub noreply 信箱，不寫公司名稱或品牌。

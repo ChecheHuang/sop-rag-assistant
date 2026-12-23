@@ -5,6 +5,7 @@ from sop_rag.domain.retrieval import (
     extract_terms,
     reciprocal_rank_fusion,
     relevant_hits,
+    rerank_by_scores,
 )
 
 
@@ -59,3 +60,18 @@ def test_relevant_hits_keeps_low_score_hits_that_matched_a_code():
     hits = [hit(1, score=0.7), hit(2, score=0.3, matched_terms=1), hit(3, score=0.49)]
 
     assert [h.chunk_id for h in relevant_hits(hits, min_score=0.5)] == [1, 2]
+
+
+def test_rerank_by_scores_orders_by_score_and_records_it():
+    first, second, third = (hit(chunk_id=i) for i in (1, 2, 3))
+
+    reranked = rerank_by_scores(hits=[first, second, third], scores=[0.2, 0.9, 0.2])
+
+    assert [h.chunk_id for h in reranked] == [2, 1, 3]
+    assert [h.rerank_score for h in reranked] == [0.9, 0.2, 0.2]
+    assert first.rerank_score is None
+
+
+def test_rerank_by_scores_requires_one_score_per_hit():
+    with pytest.raises(ValueError):
+        rerank_by_scores(hits=[hit(chunk_id=1)], scores=[])

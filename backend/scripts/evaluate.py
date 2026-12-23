@@ -1,9 +1,16 @@
-"""檢索品質評估：比較「純向量」與「混合搜尋」的 Recall@k、MRR，結果寫到 eval/results.md。
+"""檢索品質評估，結果寫到 eval/results.md。
 
-    uv run python scripts/evaluate.py          # 只評估檢索（不呼叫 Claude、不花錢）
-    uv run python scripts/evaluate.py --llm    # 另外用 LLM 實際回答（需要 API 金鑰）
+比較三件事：
+- 檢索策略：純向量、混合搜尋、混合搜尋後再用 cross-encoder 重排序（兩個模型）
+- 每種策略每題多花多少時間
+- 切塊大小：用不同的上限重新切塊，看命中率怎麼變
 
-會先把 samples/ 重新匯入資料庫（同檔名取代），確保題庫對應的文件是最新版。
+    uv run python scripts/evaluate.py          # 評估檢索（不呼叫 LLM），寫到 eval/results.md
+    uv run python scripts/evaluate.py --llm    # 改用 LLM 實際回答，寫到 eval/llm_results.md
+
+會先把 samples/ 與 library/ 重新匯入資料庫（同檔名取代），確保題庫對應的文件是最新版。
+第一次跑會下載兩個重排序模型（共約 3.4GB）。切塊比較會用不同的上限重新匯入，量完再用預設值匯入一次。
+在筆電的 CPU 上整個跑完約 40 分鐘，大部分花在重排序。
 """
 
 import argparse
@@ -15,6 +22,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from statistics import mean
 
 import psycopg
 
@@ -22,6 +30,7 @@ from sop_rag.adapters import db, document_store, embedding
 from sop_rag.adapters.llm import LlmRateLimitError
 from sop_rag.config import get_settings
 from sop_rag.domain.auth import ADMIN, document_audience
+from sop_rag.domain.chunking import DEFAULT_MAX_CHARS, DEFAULT_OVERLAP
 from sop_rag.domain.evaluation import (
     EvalQuestion,
     first_relevant_rank,
@@ -34,14 +43,22 @@ from sop_rag.domain.prompting import NO_ANSWER
 from sop_rag.domain.retrieval import Hit, relevant_hits
 from sop_rag.services.answering import AnswerCitations, AnswerDelta, answer_question
 from sop_rag.services.generation import build_generator, model_name
-from sop_rag.services.ingestion import ingest_document
-from sop_rag.services.retrieval import retrieve_hybrid, retrieve_vector
+from sop_rag.services.ingestion import Embedder, ingest_document
+from sop_rag.services.retrieval import (
+    CANDIDATES,
+    keep_order,
+    rerank_with_model,
+    retrieve_hybrid,
+    retrieve_vector,
+)
 from sop_rag.services.seeding import restricted_roles, seed_files
 
 ROOT = Path(__file__).resolve().parents[2]
 QUESTIONS_FILE = ROOT / "eval" / "questions.toml"
 RESULTS_FILE = ROOT / "eval" / "results.md"
-SAMPLES_DIR = ROOT / "samples"
+LLM_RESULTS_FILE = ROOT / "eval" / "llm_results.md"
+# 評估用的文件就是預設資料：虛構的工廠 SOP 加上讀書筆記
+CORPUS_DIRS = (ROOT / "samples", ROOT / "library")
 # MRR 只看前 10 名：排在更後面的切塊實際上不會被放進 prompt
 RANK_DEPTH = 10
 RECALL_KS = (1, 3, 5)
@@ -51,8 +68,39 @@ EVALUATION_ROLE = ADMIN
 RATE_LIMIT_WAIT_SECONDS = 60
 RATE_LIMIT_RETRIES = 3
 
+# 拿來比較的重排序模型：v2-m3 較大較準，base 約一半大小
+RERANKER_MODELS = {"v2-m3": "BAAI/bge-reranker-v2-m3", "base": "BAAI/bge-reranker-base"}
+# 切塊上限（字）；重疊維持預設的比例
+CHUNK_SIZES = (150, 300, DEFAULT_MAX_CHARS, 800)
+OVERLAP_RATIO = DEFAULT_OVERLAP / DEFAULT_MAX_CHARS
+HYBRID = "混合搜尋"
+
 Retriever = Callable[..., list[Hit]]
-STRATEGIES: dict[str, Retriever] = {"純向量": retrieve_vector, "混合搜尋": retrieve_hybrid}
+
+
+def retrieve_reranked(
+    *,
+    model_name: str,
+    conn: psycopg.Connection,
+    question: str,
+    embedding: Sequence[float],
+    role: str,
+    limit: int,
+) -> list[Hit]:
+    candidates = retrieve_hybrid(
+        conn=conn, question=question, embedding=embedding, role=role, limit=CANDIDATES
+    )
+    return rerank_with_model(model_name=model_name, question=question, hits=candidates)[:limit]
+
+
+STRATEGIES: dict[str, Retriever] = {
+    "純向量": retrieve_vector,
+    HYBRID: retrieve_hybrid,
+    **{
+        f"混合＋重排序（{label}）": partial(retrieve_reranked, model_name=model_name)
+        for label, model_name in RERANKER_MODELS.items()
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -61,6 +109,8 @@ class QuestionResult:
     rank: int | None  # 排序結果中第一個答案切塊的名次
     passed_gate: bool  # 門檻篩選後還剩切塊（會呼叫 Claude）
     evidence_in_context: bool  # 答案切塊有被放進 prompt
+    seconds: float  # 這一題檢索花的時間（不含把問題向量化）
+    top_score: float | None  # 第 1 名的分數：有重排序是重排序分數，否則是向量相似度
 
 
 def evaluate_strategy(
@@ -73,6 +123,7 @@ def evaluate_strategy(
     settings = get_settings()
 
     def run(question: EvalQuestion, vector: Sequence[float]) -> QuestionResult:
+        started = time.perf_counter()
         ranked = retrieve(
             conn=conn,
             question=question.question,
@@ -80,6 +131,8 @@ def evaluate_strategy(
             role=EVALUATION_ROLE,
             limit=RANK_DEPTH,
         )
+        seconds = time.perf_counter() - started
+        top = ranked[0] if ranked else None
         context = relevant_hits(
             ranked[: settings.retrieval_top_k], min_score=settings.min_relevance_score
         )
@@ -88,9 +141,108 @@ def evaluate_strategy(
             rank=first_relevant_rank(ranked, question.evidence),
             passed_gate=bool(context),
             evidence_in_context=any(is_relevant(hit, question.evidence) for hit in context),
+            seconds=seconds,
+            top_score=top and (top.score if top.rerank_score is None else top.rerank_score),
         )
 
+    # 先跑一題不計時：第一次呼叫要載入模型，會把平均拉高
+    run(questions[0], embeddings[0])
     return [run(q, v) for q, v in zip(questions, embeddings, strict=True)]
+
+
+def latency_table(results_by_strategy: dict[str, list[QuestionResult]]) -> str:
+    def row(name: str, results: list[QuestionResult]) -> str:
+        times = sorted(r.seconds for r in results)
+        return f"| {name} | {mean(times) * 1000:.0f} | {times[-1] * 1000:.0f} |"
+
+    return "\n".join(
+        [
+            "| 策略 | 平均每題（毫秒） | 最慢的一題（毫秒） |",
+            "|---|---:|---:|",
+            *(row(n, r) for n, r in results_by_strategy.items()),
+        ]
+    )
+
+
+def separation_table(results_by_strategy: dict[str, list[QuestionResult]]) -> str:
+    """第 1 名的分數能不能分出「文件有答案」與「文件沒答案」。
+
+    兩群分數不重疊，才能只靠一個門檻擋掉無答案的問題。
+    """
+
+    def row(name: str, results: list[QuestionResult]) -> str:
+        answerable = [r.top_score for r in results if r.question.is_answerable and r.top_score]
+        unanswerable = [
+            r.top_score for r in results if not r.question.is_answerable and r.top_score
+        ]
+        overlapping = sum(score <= max(unanswerable) for score in answerable)
+        return (
+            f"| {name} | {min(answerable):.2f}～{max(answerable):.2f} | "
+            f"{min(unanswerable):.2f}～{max(unanswerable):.2f} | "
+            f"{overlapping}/{len(answerable)} |"
+        )
+
+    return "\n".join(
+        [
+            "| 策略 | 可回答題的第 1 名分數 | 無答案題的第 1 名分數 | 可回答題落在無答案題範圍內 |",
+            "|---|---|---|---:|",
+            *(row(n, r) for n, r in results_by_strategy.items()),
+        ]
+    )
+
+
+def ingest_corpus(*, conn: psycopg.Connection, embed: Embedder, max_chars: int) -> list[Path]:
+    files = seed_files(CORPUS_DIRS)
+    for path in files:
+        ingest_document(
+            conn=conn,
+            filename=path.name,
+            data=path.read_bytes(),
+            embed=embed,
+            allowed_roles=document_audience(restricted_roles(path.parent).get(path.name)),
+            max_chars=max_chars,
+            overlap=round(max_chars * OVERLAP_RATIO),
+        )
+    return files
+
+
+def chunking_table(
+    *,
+    conn: psycopg.Connection,
+    embed: Embedder,
+    questions: Sequence[EvalQuestion],
+    embeddings: Sequence[Sequence[float]],
+) -> str:
+    """用不同的切塊上限重新匯入並量混合搜尋。
+
+    匯入會提交（replace_document 自己開交易），所以最後要用預設值再匯入一次，把資料庫還原。
+    """
+
+    def row(max_chars: int) -> str:
+        ingest_corpus(conn=conn, embed=embed, max_chars=max_chars)
+        chunk_count = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+        results = evaluate_strategy(
+            conn=conn, retrieve=retrieve_hybrid, questions=questions, embeddings=embeddings
+        )
+        ranks = [r.rank for r in results if r.question.is_answerable]
+        in_context = sum(r.evidence_in_context for r in results if r.question.is_answerable)
+        label = f"{max_chars}（預設）" if max_chars == DEFAULT_MAX_CHARS else str(max_chars)
+        return (
+            f"| {label} | {chunk_count} | {percent(recall_at_k(ranks, k=1))} | "
+            f"{percent(recall_at_k(ranks, k=3))} | {mean_reciprocal_rank(ranks):.3f} | "
+            f"{percent(in_context / len(ranks))} |"
+        )
+
+    rows = [row(size) for size in CHUNK_SIZES]
+    ingest_corpus(conn=conn, embed=embed, max_chars=DEFAULT_MAX_CHARS)
+    conn.commit()
+    return "\n".join(
+        [
+            "| 切塊上限（字） | 切塊數 | Recall@1 | Recall@3 | MRR | 答案切塊進入 prompt |",
+            "|---:|---:|---:|---:|---:|---:|",
+            *rows,
+        ]
+    )
 
 
 def percent(value: float) -> str:
@@ -142,7 +294,7 @@ def misses_table(results_by_strategy: dict[str, list[QuestionResult]]) -> str:
         if results[0].question.is_answerable and any(r.rank != 1 for r in results)
     ]
     if not rows:
-        return "所有可回答的題目，兩種策略都把答案切塊排在第 1 名。"
+        return "所有可回答的題目，每種策略都把答案切塊排在第 1 名。"
     header = "| 題號 | 問題 | " + " | ".join(f"{n}名次" for n in names) + " |"
     return "\n".join([header, "|---|---|" + "---:|" * len(names), *rows])
 
@@ -162,6 +314,7 @@ def run_llm(
                     question=question.question,
                     embed=embed,
                     generate=generate,
+                    rerank=keep_order,
                     role=EVALUATION_ROLE,
                     top_k=settings.retrieval_top_k,
                     min_score=settings.min_relevance_score,
@@ -206,9 +359,7 @@ def llm_section(results: list[tuple[EvalQuestion, str, bool]], *, model: str) ->
             "",
             "| 類別 | 正確 |",
             "|---|---:|",
-            rate("一般"),
-            rate("專有名詞"),
-            rate("無答案"),
+            *(rate(category) for category in dict.fromkeys(q.category for q, _, _ in results)),
             "",
             "| 題號 | 結果 | 回答（前 80 字） |",
             "|---|---|---|",
@@ -217,12 +368,21 @@ def llm_section(results: list[tuple[EvalQuestion, str, bool]], *, model: str) ->
     )
 
 
+def write_report(*, path: Path, lines: Sequence[str]) -> None:
+    report = "\n".join(lines)
+    path.write_text(report, encoding="utf-8", newline="\n")
+    print(report)
+    print(f"已寫入 {os.path.realpath(path)}", file=sys.stderr)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
     parser.add_argument(
-        "--llm", action="store_true", help="另外用 LLM 實際回答每一題（Claude 會產生 API 費用）"
+        "--llm",
+        action="store_true",
+        help="不比較檢索策略，改成用 LLM 實際回答每一題（Claude 會產生 API 費用）",
     )
     args = parser.parse_args()
 
@@ -231,23 +391,35 @@ def main() -> None:
     embed = partial(embedding.embed_texts, model_name=settings.embedding_model)
 
     with db.connect(settings.database_url) as conn:
-        sample_files = seed_files([SAMPLES_DIR])
-        access = restricted_roles(SAMPLES_DIR)
-        for path in sample_files:
-            ingest_document(
-                conn=conn,
-                filename=path.name,
-                data=path.read_bytes(),
-                embed=lambda t: embed(texts=t),
-                allowed_roles=document_audience(access.get(path.name)),
-            )
+        corpus = ingest_corpus(
+            conn=conn, embed=lambda t: embed(texts=t), max_chars=DEFAULT_MAX_CHARS
+        )
+        conn.commit()
         visible = document_store.list_documents(conn=conn, role=EVALUATION_ROLE)
-        others = {d.filename for d in visible} - {p.name for p in sample_files}
+        others = {d.filename for d in visible} - {p.name for p in corpus}
         if others:
             print(
-                f"注意：資料庫裡還有範例以外的文件，會影響評估結果：{sorted(others)}",
+                f"注意：資料庫裡還有預設資料以外的文件，會影響評估結果：{sorted(others)}",
                 file=sys.stderr,
             )
+        chunk_count = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+
+        if args.llm:
+            llm_results = run_llm(conn=conn, questions=questions, embed=lambda t: embed(texts=t))
+            write_report(
+                path=LLM_RESULTS_FILE,
+                lines=[
+                    "# 端到端回答評估結果",
+                    "",
+                    "由 `scripts/evaluate.py --llm` 產生。"
+                    f"題庫 `eval/questions.toml` 共 {len(questions)} 題，"
+                    f"文件 {len(corpus)} 份、{chunk_count} 個切塊，沒有開重排序。",
+                    "",
+                    llm_section(llm_results, model=model_name(settings)),
+                    "",
+                ],
+            )
+            return
 
         embeddings = embed(texts=[q.question for q in questions])
         results = {
@@ -256,22 +428,24 @@ def main() -> None:
             )
             for name, retrieve in STRATEGIES.items()
         }
-        llm_results = (
-            run_llm(conn=conn, questions=questions, embed=lambda t: embed(texts=t))
-            if args.llm
-            else None
+        chunking = chunking_table(
+            conn=conn, embed=lambda t: embed(texts=t), questions=questions, embeddings=embeddings
         )
 
-    counts = {c: sum(q.category == c for q in questions) for c in ("一般", "專有名詞", "無答案")}
-    report = "\n".join(
-        [
+    categories = list(dict.fromkeys(q.category for q in questions))
+    counts = {c: sum(q.category == c for q in questions) for c in categories}
+    write_report(
+        path=RESULTS_FILE,
+        lines=[
             "# 檢索品質評估結果",
             "",
             f"由 `scripts/evaluate.py` 產生。題庫 `eval/questions.toml` 共 {len(questions)} 題："
             + "、".join(f"{c} {n} 題" for c, n in counts.items())
             + "。",
+            f"文件：`samples/` 與 `library/` 共 {len(corpus)} 份、{chunk_count} 個切塊。"
             f"設定：embedding `{settings.embedding_model}`、top_k {settings.retrieval_top_k}、"
-            f"相似度門檻 {settings.min_relevance_score}。",
+            f"相似度門檻 {settings.min_relevance_score}；"
+            f"重排序是把混合搜尋的前 {CANDIDATES} 名交給 cross-encoder 重新排序，全部在 CPU 上跑。",
             "",
             "## 檢索命中率（可回答的題目）",
             "",
@@ -279,13 +453,23 @@ def main() -> None:
             "",
             retrieval_table(results, category=None),
             "",
-            "### 一般問題",
+            *(
+                line
+                for category in categories
+                if any(q.is_answerable for q in questions if q.category == category)
+                for line in (f"### {category}", "", retrieval_table(results, category=category), "")
+            ),
+            "## 檢索花的時間",
             "",
-            retrieval_table(results, category="一般"),
+            "不含把問題向量化的時間（各策略都一樣）。",
             "",
-            "### 專有名詞問題",
+            latency_table(results),
             "",
-            retrieval_table(results, category="專有名詞"),
+            "## 第 1 名的分數分不分得出有沒有答案",
+            "",
+            "前兩種策略的分數是向量相似度，重排序的是 cross-encoder 分數。",
+            "",
+            separation_table(results),
             "",
             "## 門檻篩選",
             "",
@@ -294,13 +478,13 @@ def main() -> None:
             "## 答案切塊沒排第 1 名的題目",
             "",
             misses_table(results),
-            *(["", llm_section(llm_results, model=model_name(settings))] if llm_results else []),
             "",
-        ]
+            "## 切塊大小（混合搜尋）",
+            "",
+            chunking,
+            "",
+        ],
     )
-    RESULTS_FILE.write_text(report, encoding="utf-8", newline="\n")
-    print(report)
-    print(f"已寫入 {os.path.realpath(RESULTS_FILE)}", file=sys.stderr)
 
 
 if __name__ == "__main__":

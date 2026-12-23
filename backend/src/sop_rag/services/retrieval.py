@@ -1,12 +1,23 @@
-"""兩種檢索策略：純向量、向量＋關鍵字（混合）。評估腳本會拿兩者比較。"""
+"""檢索策略：純向量、向量＋關鍵字（混合）、混合後再重排序。評估腳本會拿它們比較。"""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
 
 import psycopg
 
-from sop_rag.adapters import chunk_search
-from sop_rag.domain.retrieval import Hit, extract_terms, reciprocal_rank_fusion, relevant_hits
+from sop_rag.adapters import chunk_search, reranker
+from sop_rag.config import Settings
+from sop_rag.domain.retrieval import (
+    Hit,
+    extract_terms,
+    reciprocal_rank_fusion,
+    relevant_hits,
+    rerank_by_scores,
+)
 from sop_rag.services.ingestion import Embedder
+
+# 接受 question、hits（具名），回傳重新排序後的切塊
+Reranker = Callable[..., list[Hit]]
 
 # 每一路先多取一些候選，合併後再取前幾名；只取 top_k 的話，另一路補上來的切塊沒有機會進榜
 CANDIDATES = 20
@@ -35,18 +46,45 @@ def retrieve_hybrid(
     return reciprocal_rank_fusion(rankings)[:limit]
 
 
+def keep_order(*, question: str, hits: Sequence[Hit]) -> list[Hit]:
+    """不重排序：維持混合搜尋的排名。"""
+    return list(hits)
+
+
+def rerank_with_model(*, model_name: str, question: str, hits: Sequence[Hit]) -> list[Hit]:
+    """用 cross-encoder 重新排序。
+
+    向量搜尋是問題和切塊各自算向量再比距離，快但粗；cross-encoder 把兩者一起讀，判斷比較準，
+    但每個切塊都要跑一次模型，所以只用在已經縮小到幾十個的候選上。
+    """
+    scores = reranker.score_passages(
+        model_name=model_name, question=question, passages=[hit.content for hit in hits]
+    )
+    return rerank_by_scores(hits=hits, scores=scores)
+
+
+def build_reranker(settings: Settings) -> Reranker:
+    if not settings.reranker_model:
+        return keep_order
+    return partial(rerank_with_model, model_name=settings.reranker_model)
+
+
 def find_relevant_hits(
     *,
     conn: psycopg.Connection,
     question: str,
     embed: Embedder,
+    rerank: Reranker,
     role: str,
     top_k: int,
     min_score: float,
 ) -> list[Hit]:
-    """向量化問題 → 混合檢索（只找這個角色看得到的文件）→ 門檻篩選；問答與助理的搜尋工具共用。"""
+    """向量化問題 → 混合檢索（只找這個角色看得到的文件）→ 重排序 → 門檻篩選。
+
+    問答與助理的搜尋工具共用。重排序前先多取一些候選，排完再取前 top_k 名。
+    """
     (embedding,) = embed([question])
-    return relevant_hits(
-        retrieve_hybrid(conn=conn, question=question, embedding=embedding, role=role, limit=top_k),
-        min_score=min_score,
+    candidates = retrieve_hybrid(
+        conn=conn, question=question, embedding=embedding, role=role, limit=CANDIDATES
     )
+    return relevant_hits(rerank(question=question, hits=candidates)[:top_k], min_score=min_score)

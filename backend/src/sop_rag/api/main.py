@@ -46,6 +46,7 @@ from sop_rag.services.ingestion import (
     clean_filename,
     ingest_document,
 )
+from sop_rag.services.retrieval import Reranker, build_reranker
 from sop_rag.services.tools import build_executor, draft_order
 from sop_rag.services.work_orders import WorkOrderRejectedError, open_work_order
 
@@ -108,6 +109,10 @@ def get_embedder() -> Embedder:
     return lambda texts: embedding.embed_texts(model_name=model_name, texts=texts)
 
 
+def get_reranker() -> Reranker:
+    return build_reranker(get_settings())
+
+
 def get_generator() -> Generator:
     return build_generator(get_settings())
 
@@ -117,6 +122,7 @@ def get_agent_chat(user: CurrentUser) -> AgentChat:
 
 
 Embed = Annotated[Embedder, Depends(get_embedder)]
+Rerank = Annotated[Reranker, Depends(get_reranker)]
 
 
 @app.get("/health")
@@ -298,6 +304,7 @@ def ask(
     body: AskIn,
     conn: Conn,
     embed: Embed,
+    rerank: Rerank,
     user: CurrentUser,
     generate: Annotated[Generator, Depends(get_generator)],
 ) -> Iterator[ServerSentEvent]:
@@ -308,6 +315,7 @@ def ask(
         question=body.question,
         embed=embed,
         generate=generate,
+        rerank=rerank,
         role=user.role,
         top_k=settings.retrieval_top_k,
         min_score=settings.min_relevance_score,
@@ -321,6 +329,7 @@ def agent(
     body: AskIn,
     conn: Conn,
     embed: Embed,
+    rerank: Rerank,
     user: CurrentUser,
     chat: Annotated[AgentChat, Depends(get_agent_chat)],
 ) -> Iterator[ServerSentEvent]:
@@ -329,6 +338,7 @@ def agent(
     execute = build_executor(
         conn=conn,
         embed=embed,
+        rerank=rerank,
         user=user,
         submit_order=draft_order(conn=conn),
         top_k=settings.retrieval_top_k,

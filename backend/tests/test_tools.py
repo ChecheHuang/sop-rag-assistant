@@ -7,6 +7,7 @@ from sop_rag.adapters.embedding import EMBEDDING_DIMENSIONS
 from sop_rag.config import get_settings
 from sop_rag.domain.tools import ToolCall
 from sop_rag.services.ingestion import ingest_document
+from sop_rag.services.retrieval import keep_order
 from sop_rag.services.tools import build_executor, commit_order, draft_order
 
 pytestmark = pytest.mark.db
@@ -33,7 +34,13 @@ def conn():
 
 def executor(conn, *, user, submit_order):
     return build_executor(
-        conn=conn, embed=fake_embed, user=user, submit_order=submit_order, top_k=6, min_score=0.5
+        conn=conn,
+        embed=fake_embed,
+        rerank=keep_order,
+        user=user,
+        submit_order=submit_order,
+        top_k=6,
+        min_score=0.5,
     )
 
 

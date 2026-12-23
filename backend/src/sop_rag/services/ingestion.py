@@ -7,7 +7,7 @@ import psycopg
 
 from sop_rag.adapters import document_store
 from sop_rag.adapters.document_store import StoredDocument
-from sop_rag.domain.chunking import chunk_sections
+from sop_rag.domain.chunking import DEFAULT_MAX_CHARS, DEFAULT_OVERLAP, chunk_sections
 from sop_rag.parsers import detect_format, parse_document
 
 Embedder = Callable[[Sequence[str]], Sequence[Sequence[float]]]
@@ -32,6 +32,8 @@ def ingest_document(
     data: bytes,
     embed: Embedder,
     allowed_roles: Sequence[str] | None = None,
+    max_chars: int = DEFAULT_MAX_CHARS,
+    overlap: int = DEFAULT_OVERLAP,
 ) -> StoredDocument:
     """allowed_roles：限定可看的角色，None 代表所有登入者；先用 document_audience 驗證再傳入。"""
     fmt = detect_format(filename)
@@ -40,7 +42,7 @@ def ingest_document(
     except Exception as error:
         # 各解析套件遇到壞檔丟的例外種類不一（PdfReadError、BadZipFile…），統一轉成看得懂的錯誤
         raise InvalidDocumentError(f"無法解析 {filename}：檔案可能已損毀或格式不符") from error
-    chunks = chunk_sections(sections)
+    chunks = chunk_sections(sections, max_chars=max_chars, overlap=overlap)
     if not chunks:
         raise InvalidDocumentError(f"{filename} 沒有可擷取的文字（不支援掃描檔 PDF）")
     return document_store.replace_document(

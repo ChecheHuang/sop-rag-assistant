@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     # 無關問題 0.44～0.62，兩者重疊，門檻只能濾掉明顯無關的；其餘靠 prompt 要求模型回「找不到」
     min_relevance_score: float = 0.50
 
+    # 重排序模型（例如 BAAI/bge-reranker-v2-m3）；空的代表不重排序。
+    # 預設不開：在 CPU 上每題多 2～5 秒，範例規模的文件量不出好處，見 eval/results.md
+    reranker_model: str = ""
+
     # 簽登入 token 的金鑰；空的代表每次啟動隨機產生一把（重啟後要重新登入）
     auth_secret: str = ""
     auth_token_minutes: int = 8 * 60

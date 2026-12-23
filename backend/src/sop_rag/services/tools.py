@@ -32,7 +32,7 @@ from sop_rag.domain.work_orders import (
     work_order_filter,
 )
 from sop_rag.services.ingestion import Embedder
-from sop_rag.services.retrieval import find_relevant_hits
+from sop_rag.services.retrieval import Reranker, find_relevant_hits
 from sop_rag.services.work_orders import (
     WorkOrderRejectedError,
     ensure_can_open,
@@ -100,6 +100,7 @@ def build_executor(
     *,
     conn: psycopg.Connection,
     embed: Embedder,
+    rerank: Reranker,
     user: User,
     submit_order: OrderSubmitter,
     top_k: int,
@@ -113,6 +114,7 @@ def build_executor(
             conn=conn,
             question=query.strip(),
             embed=embed,
+            rerank=rerank,
             role=user.role,
             top_k=top_k,
             min_score=min_score,
