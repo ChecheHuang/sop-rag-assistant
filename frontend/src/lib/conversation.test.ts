@@ -27,6 +27,7 @@ describe('historyFor', () => {
       turn(1),
       turn(2, { status: 'error', error: '連不上' }),
       turn(3, { status: 'streaming' }),
+      turn(5, { status: 'incomplete', answer: '半截' }),
       turn(4, { answer: '  ' }),
     ]
 
@@ -37,6 +38,15 @@ describe('historyFor', () => {
     const history = historyFor([turn(1, { answer: '字'.repeat(MAX_HISTORY_ANSWER_CHARS + 10) })])
 
     expect(history[0].answer).toHaveLength(MAX_HISTORY_ANSWER_CHARS)
+  })
+
+  it('截斷時不切開表情符號這類兩個 UTF-16 單位的字', () => {
+    const answer = '字'.repeat(MAX_HISTORY_ANSWER_CHARS - 1) + '😀😀'
+
+    const [{ answer: kept }] = historyFor([turn(1, { answer })])
+
+    expect(Array.from(kept)).toHaveLength(MAX_HISTORY_ANSWER_CHARS)
+    expect(kept.endsWith('😀')).toBe(true)
   })
 
   it('新對話沒有歷史', () => {

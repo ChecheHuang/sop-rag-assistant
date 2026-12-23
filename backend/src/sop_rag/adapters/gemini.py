@@ -20,8 +20,14 @@ def _client(api_key: str) -> genai.Client:
 
 
 def stream_answer(
-    *, api_key: str | None, model: str, system: str, user_message: str
+    *,
+    api_key: str | None,
+    model: str,
+    system: str,
+    user_message: str,
+    max_tokens: int | None = None,
 ) -> Iterator[str | TokenUsage]:
+    """max_tokens 是 None 時不設上限（用模型的預設）。Gemini 的思考 token 也算在上限裡。"""
     client = _ready_client(api_key)
     usage = TokenUsage()
     with _translated_errors():
@@ -30,6 +36,7 @@ def stream_answer(
             contents=user_message,
             config=types.GenerateContentConfig(
                 system_instruction=system,
+                max_output_tokens=max_tokens,
                 # 依片段回答不需要深度推理；思考等級高時第一個字要等十幾秒以上
                 thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
             ),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ToolStep, Turn } from '../types'
-import { applyEvent, setConfirmation } from './turns'
+import { applyEvent, finishStream, INCOMPLETE_MESSAGE, isCreatingOrder, setConfirmation } from './turns'
 
 const turn: Turn = {
   id: 1,
@@ -58,6 +58,32 @@ describe('applyEvent', () => {
       status: 'error',
       error: '金鑰無效',
     })
+  })
+})
+
+describe('finishStream', () => {
+  it('沒收到 citations 就結束的回答標成不完整', () => {
+    const cut = finishStream(applyEvent(turn, { type: 'delta', text: '每 500 ' }))
+
+    expect([cut.status, cut.error]).toEqual(['incomplete', INCOMPLETE_MESSAGE])
+  })
+
+  it('已經答完或失敗的不動', () => {
+    const done = applyEvent(turn, { type: 'citations', citations: [] })
+    const failed = applyEvent(turn, { type: 'error', message: '金鑰無效' })
+
+    expect(finishStream(done)).toBe(done)
+    expect(finishStream(failed)).toBe(failed)
+  })
+})
+
+describe('isCreatingOrder', () => {
+  it('有草稿正在送出開單時為真', () => {
+    const creating = setConfirmation({ turn: { ...turn, steps: [step(draft)] }, stepIndex: 0, confirmation: { state: 'creating' } })
+    const pending = applyEvent(turn, { type: 'tool', step: step(draft) })
+
+    expect(isCreatingOrder([pending, creating])).toBe(true)
+    expect(isCreatingOrder([pending])).toBe(false)
   })
 })
 

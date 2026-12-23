@@ -6,7 +6,11 @@ import pytest
 
 from sop_rag.adapters import ollama
 from sop_rag.adapters.llm import LlmError
+from sop_rag.config import Settings
+from sop_rag.domain.conversation import REWRITE_MAX_TOKENS
+from sop_rag.domain.faithfulness import FAITHFULNESS_MAX_TOKENS
 from sop_rag.domain.tools import TOOL_SPECS, ModelTurn, TokenUsage, ToolCall, ToolOutcome
+from sop_rag.services.generation import build_checker, build_generator, build_rewriter
 
 
 @pytest.fixture
@@ -239,3 +243,17 @@ def test_timeout_is_not_reported_as_unreachable(monkeypatch):
 
     with pytest.raises(LlmError, match="太久沒有回應"):
         list(ollama.stream_answer(base_url="http://x", model="m", system="", user_message="問題"))
+
+
+def test_rewriter_and_checker_send_their_own_output_limits(fake_ollama):
+    """改寫與檢查只要短短的輸出，上限比回答小；回答維持預設上限。"""
+    fake_ollama["lines"] = [{"message": {"content": "好"}, "done": True}]
+    configured = Settings(
+        _env_file=None, llm_provider="ollama", ollama_base_url=fake_ollama["base_url"]
+    )
+
+    for build in (build_rewriter, build_checker, build_generator):
+        list(build(configured)("問題"))
+
+    limits = [request["options"]["num_predict"] for request in fake_ollama["requests"]]
+    assert limits == [REWRITE_MAX_TOKENS, FAITHFULNESS_MAX_TOKENS, ollama.MAX_OUTPUT_TOKENS]

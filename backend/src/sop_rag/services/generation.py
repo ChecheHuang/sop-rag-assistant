@@ -8,8 +8,8 @@ from collections.abc import Callable, Iterator
 
 from sop_rag.adapters import claude, gemini, ollama
 from sop_rag.config import Settings
-from sop_rag.domain.conversation import REWRITE_SYSTEM_PROMPT
-from sop_rag.domain.faithfulness import FAITHFULNESS_SYSTEM_PROMPT
+from sop_rag.domain.conversation import REWRITE_MAX_TOKENS, REWRITE_SYSTEM_PROMPT
+from sop_rag.domain.faithfulness import FAITHFULNESS_MAX_TOKENS, FAITHFULNESS_SYSTEM_PROMPT
 from sop_rag.domain.prompting import SYSTEM_PROMPT
 from sop_rag.domain.tools import TokenUsage
 
@@ -25,11 +25,12 @@ PROVIDERS = {
 }
 
 
-def build_prompted(*, settings: Settings, system: str) -> Generator:
-    """用這個系統提示呼叫設定的供應商。"""
+def build_prompted(*, settings: Settings, system: str, max_tokens: int | None = None) -> Generator:
+    """用這個系統提示呼叫設定的供應商；max_tokens 是 None 時用各家 adapter 的預設上限。"""
     adapter, connection_of = PROVIDERS[settings.llm_provider]
+    limit = {} if max_tokens is None else {"max_tokens": max_tokens}
     return lambda user_message: adapter.stream_answer(
-        **connection_of(settings), system=system, user_message=user_message
+        **connection_of(settings), system=system, user_message=user_message, **limit
     )
 
 
@@ -38,11 +39,16 @@ def build_generator(settings: Settings) -> Generator:
 
 
 def build_rewriter(settings: Settings) -> Generator:
-    return build_prompted(settings=settings, system=REWRITE_SYSTEM_PROMPT)
+    # 改寫只要一句話；輸出上限跟回答一樣的話，模型若開始直接回答，要等它整段寫完才能檢索
+    return build_prompted(
+        settings=settings, system=REWRITE_SYSTEM_PROMPT, max_tokens=REWRITE_MAX_TOKENS
+    )
 
 
 def build_checker(settings: Settings) -> Generator:
-    return build_prompted(settings=settings, system=FAITHFULNESS_SYSTEM_PROMPT)
+    return build_prompted(
+        settings=settings, system=FAITHFULNESS_SYSTEM_PROMPT, max_tokens=FAITHFULNESS_MAX_TOKENS
+    )
 
 
 def model_name(settings: Settings) -> str:

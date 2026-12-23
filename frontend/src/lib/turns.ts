@@ -13,6 +13,19 @@ export const applyEvent = (turn: Turn, event: AnswerEvent): Turn => {
   return { ...turn, status: 'error', error: event.message }
 }
 
+export const INCOMPLETE_MESSAGE = '連線中途斷掉，回答可能不完整；這一輪不會帶進之後的追問'
+
+/**
+ * 串流結束時呼叫：只有收到 citations 才算答完（applyEvent 會把它標成 done）。
+ * 還停在「回答中」代表連線中途斷掉，半截的回答不能當成歷史送給後端。
+ */
+export const finishStream = (turn: Turn): Turn =>
+  turn.status === 'streaming' ? { ...turn, status: 'incomplete', error: INCOMPLETE_MESSAGE } : turn
+
+/** 有草稿正在送出開單：這時清掉對話，單建立了使用者卻看不到單號 */
+export const isCreatingOrder = (turns: Turn[]): boolean =>
+  turns.some((turn) => turn.steps.some((step) => step.confirmation?.state === 'creating'))
+
 export const setConfirmation = ({
   turn,
   stepIndex,

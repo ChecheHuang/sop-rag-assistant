@@ -17,7 +17,7 @@ from sop_rag.api.main import (
     get_rewriter,
 )
 from sop_rag.config import get_settings
-from sop_rag.domain.conversation import MAX_HISTORY_TURNS
+from sop_rag.domain.conversation import MAX_HISTORY_ANSWER_CHARS, MAX_HISTORY_TURNS
 from sop_rag.domain.prompting import NO_ANSWER
 from sop_rag.domain.tools import ModelTurn, TokenUsage, ToolCall
 from sop_rag.services.agent import AgentChat
@@ -416,3 +416,37 @@ def test_refusal_is_not_checked(client):
     assert "faithfulness" not in [name for name, _ in events]
     assert client.checks == []
     assert client.logs[0].faithfulness is None
+
+
+def test_history_answer_longer_than_the_limit_is_rejected(client):
+    history = [{"question": "前一題", "answer": "字" * (MAX_HISTORY_ANSWER_CHARS + 1)}]
+
+    response = client.post("/ask", json={"question": "那 B 呢？", "history": history})
+
+    assert response.status_code == 422
+    assert client.rewrites == []
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "",
+        # 模型直接回答了，不是改寫：帶引用編號、或不像問句
+        "潤滑油每 500 小時更換 [1]。",
+        "潤滑油每 500 小時更換。",
+    ],
+)
+def test_unusable_rewrite_falls_back_to_the_original_follow_up(client, output):
+    def answering_rewrite(user_message):
+        yield output
+        yield TokenUsage(input_tokens=80, output_tokens=8)
+
+    app.dependency_overrides[get_rewriter] = lambda: answering_rewrite
+
+    events = ask(client, "那它多久換一次？", history=HISTORY)
+
+    # 退回原句也照樣告訴前端：畫面上看得到實際拿去檢索的是原句
+    assert events[0] == ("rewritten", {"question": "那它多久換一次？"})
+    assert "問題：那它多久換一次？" in client.prompts[0]
+    assert "使用者原本的說法" not in client.prompts[0]
+    assert client.logs[0].rewritten_question == "那它多久換一次？"

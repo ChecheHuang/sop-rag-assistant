@@ -25,6 +25,8 @@ const MODES: Record<Mode, { label: string; hint: string; examples: string[] }> =
 type Props = {
   turns: Turn[]
   isAsking: boolean
+  /** 回答中或正在送出開單時不能開新對話 */
+  canStartOver: boolean
   hasDocuments: boolean
   selected: { turnId: number; number: number } | null
   onAsk: (request: { mode: Mode; question: string }) => void
@@ -38,6 +40,7 @@ type Props = {
 export function ChatPanel({
   turns,
   isAsking,
+  canStartOver,
   hasDocuments,
   selected,
   onAsk,
@@ -49,6 +52,7 @@ export function ChatPanel({
   const [question, setQuestion] = useState('')
   const [mode, setMode] = useState<Mode>('ask')
   const endRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const lastAnswer = turns.at(-1)?.answer
 
   useEffect(() => {
@@ -162,28 +166,40 @@ export function ChatPanel({
           submit(question)
         }}
       >
-        <div className="modes" role="radiogroup" aria-label="模式">
-          {(Object.keys(MODES) as Mode[]).map((key) => (
-            <button
-              key={key}
-              type="button"
-              role="radio"
-              aria-checked={mode === key}
-              className={mode === key ? 'active' : undefined}
-              disabled={isAsking}
-              onClick={() => setMode(key)}
-            >
-              {MODES[key].label}
-            </button>
-          ))}
+        <div className="ask-toolbar">
+          <div className="modes" role="radiogroup" aria-label="模式">
+            {(Object.keys(MODES) as Mode[]).map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="radio"
+                aria-checked={mode === key}
+                className={mode === key ? 'active' : undefined}
+                disabled={isAsking}
+                onClick={() => setMode(key)}
+              >
+                {MODES[key].label}
+              </button>
+            ))}
+          </div>
           {turns.length > 0 && (
-            <button type="button" className="new-conversation" disabled={isAsking} onClick={onNewConversation}>
+            <button
+              type="button"
+              className="new-conversation"
+              disabled={!canStartOver}
+              onClick={() => {
+                onNewConversation()
+                // 按鈕清掉對話後就消失了，焦點移到輸入框，鍵盤使用者不會掉回頁首
+                inputRef.current?.focus()
+              }}
+            >
               新對話
             </button>
           )}
         </div>
         <div className="compose">
           <textarea
+            ref={inputRef}
             value={question}
             placeholder={hasDocuments ? '輸入問題，Enter 送出、Shift+Enter 換行' : '請先上傳文件'}
             aria-label="問題"

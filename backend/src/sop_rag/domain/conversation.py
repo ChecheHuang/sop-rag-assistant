@@ -18,6 +18,8 @@ MAX_HISTORY_TURNS = 4
 MAX_HISTORY_ANSWER_CHARS = 2000
 # 改寫結果比這還長，多半是模型直接回答了問題而不是改寫，不能拿去檢索
 MAX_REWRITTEN_CHARS = 300
+# 改寫的輸出上限（token）。一句問題用不到 100；Gemini 的思考 token 也算在裡面，所以留一些餘裕
+REWRITE_MAX_TOKENS = 256
 
 
 @dataclass(frozen=True)
@@ -51,7 +53,18 @@ AGENT_HISTORY_NOTE = (
 # 多個空白（包含移除引用編號後留下的）壓成一個
 _SPACES = re.compile(r"[ \t]{2,}")
 _QUOTES = "「」『』\"'“”"
-_REWRITE_PREFIX = re.compile(r"^(改寫後的問題|改寫後|改寫|問題)\s*[:：]\s*")
+# 模型常加的 Markdown：粗體、行內程式碼、標題與條列符號
+_MARKDOWN = re.compile(r"\*\*|__|`|^\s*(?:#+|>|[-*•]|\d+[.、])\s+")
+# 「以下是改寫後的問題：」「**改寫：**」這類標籤；後面可能接問題，也可能換行才接
+_REWRITE_LABEL = re.compile(
+    r"^(?:以下是|這是)?(?:改寫後的問題|改寫後的|改寫結果|改寫後|改寫|獨立的問題|獨立問題|問題)"
+    r"(?:如下)?\s*[:：]\s*"
+)
+# 像問句的線索：問號或疑問詞。改寫結果沒有這些，多半是模型直接回答了問題
+_QUESTION_HINT = re.compile(
+    r"[?？]|什麼|甚麼|多少|多久|多長|哪|怎麼|怎樣|如何|為何|為什麼|是否|幾|誰|嗎|呢|"
+    r"有沒有|是不是|能不能|可不可以|要不要"
+)
 
 
 def recent_history(history: Sequence[HistoryTurn]) -> tuple[HistoryTurn, ...]:
@@ -82,14 +95,24 @@ def build_rewrite_message(*, history: Sequence[HistoryTurn], question: str) -> s
 
 
 def parse_rewritten(text: str, *, fallback: str) -> str:
-    """從模型輸出取出改寫後的問題；取不出來（空的、太長）就用原本的追問。"""
-    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
-    if not lines:
-        return fallback
-    question = _REWRITE_PREFIX.sub("", lines[0]).strip(_QUOTES + " ")
-    if not question or len(question) > MAX_REWRITTEN_CHARS:
-        return fallback
-    return question
+    """從模型輸出取出改寫後的問題；取不出來就用原本的追問。
+
+    取第一個去掉 Markdown 與標籤後還有內容的行（「改寫後的問題：」單獨一行時取下一行）。
+    帶引用編號、太長、或不像問句的，多半是模型直接回答了問題，拿去檢索只會更偏，所以退回原句。
+    """
+    candidates = (_unlabeled(line) for line in text.splitlines())
+    question = next((line for line in candidates if line), "")
+    is_answer_like = (
+        CITATION_PATTERN.search(question) is not None
+        or len(question) > MAX_REWRITTEN_CHARS
+        or _QUESTION_HINT.search(question) is None
+    )
+    return fallback if not question or is_answer_like else question
+
+
+def _unlabeled(line: str) -> str:
+    plain = _MARKDOWN.sub("", line).strip()
+    return _REWRITE_LABEL.sub("", plain).strip(_QUOTES + " ")
 
 
 def build_answer_message(

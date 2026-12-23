@@ -415,8 +415,26 @@ button.cite:hover,
   background: var(--surface);
 }
 
-.ask .modes .new-conversation {
+.ask-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 寫成 .ask .new-conversation 才蓋得過送出鈕的 .ask button */
+.ask .new-conversation {
   margin-left: auto;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 6px;
+  padding: 3px 16px;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.ask .new-conversation:disabled {
+  background: var(--surface);
+  opacity: 0.6;
 }
 
 .ask .modes button.active,

@@ -29,6 +29,9 @@ FAITHFULNESS_SYSTEM_PROMPT = """\
 只輸出 JSON，不要其他文字：{"unsupported": [沒有依據的句子編號]}；\
 全部都有依據時輸出 {"unsupported": []}。"""
 
+# 檢查的輸出上限（token）。只回句子編號的 JSON，實測平均 11 個；留餘裕給 Gemini 的思考 token
+FAITHFULNESS_MAX_TOKENS = 512
+
 # 句子結尾的標點；英文句點不算，免得切開 4.5、AQL 0.65 這類數字
 _SENTENCE_END = re.compile(r"(?<=[。！？!?；;])")
 # 去掉這些之後還有字，才算一個要檢查的句子（條列符號、標點、引用編號都不算內容）

@@ -61,8 +61,10 @@ def answer_question(
     standalone = question
     if recent:
         # 「那 B 料號呢？」直接拿去檢索會找不到東西，先請 LLM 補上前文指的是什麼
+        # 改寫要整段收完才能檢索，這段時間沒有事件往外送：使用者若在這時關掉頁面，
+        # 要等改寫回來、送出下一個事件時才會發現。輸出上限（REWRITE_MAX_TOKENS）讓這段等待有上限
         rewritten = yield from _complete(
-            rewrite, build_rewrite_message(history=recent, question=question)
+            rewrite, message=build_rewrite_message(history=recent, question=question)
         )
         standalone = parse_rewritten(rewritten, fallback=question)
         yield QuestionRewritten(standalone)
@@ -125,7 +127,7 @@ def _check_faithfulness(
     yield FaithfulnessChecked(report=report, usage=usage)
 
 
-def _complete(generate: Generator, message: str) -> PyGenerator[AnswerEvent, None, str]:
+def _complete(generate: Generator, *, message: str) -> PyGenerator[AnswerEvent, None, str]:
     """呼叫一次 LLM、收齊文字（不往外送），只送出計次與用量的事件；回傳完整的文字。"""
     parts: list[str] = []
     yield LlmStarted()

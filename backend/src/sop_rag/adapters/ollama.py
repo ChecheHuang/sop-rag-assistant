@@ -26,10 +26,21 @@ MAX_OUTPUT_TOKENS = 2048
 
 
 def stream_answer(
-    *, base_url: str, model: str, system: str, user_message: str
+    *,
+    base_url: str,
+    model: str,
+    system: str,
+    user_message: str,
+    max_tokens: int = MAX_OUTPUT_TOKENS,
 ) -> Iterator[str | TokenUsage]:
+    """碰到 max_tokens 會丟 LlmError（見 _chat）。
+
+    小模型陷入重複輸出時，截斷的內容不能當成正常結果。
+    """
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user_message}]
-    for chunk in _chat(base_url=base_url, model=model, messages=messages, tools=()):
+    for chunk in _chat(
+        base_url=base_url, model=model, messages=messages, tools=(), max_tokens=max_tokens
+    ):
         text = chunk.get("message", {}).get("content")
         if text:
             yield text
@@ -135,7 +146,12 @@ def _arguments(raw: object) -> Mapping[str, object]:
 
 
 def _chat(
-    *, base_url: str, model: str, messages: Sequence[Mapping], tools: Sequence[ToolSpec]
+    *,
+    base_url: str,
+    model: str,
+    messages: Sequence[Mapping],
+    tools: Sequence[ToolSpec],
+    max_tokens: int = MAX_OUTPUT_TOKENS,
 ) -> Iterator[Mapping]:
     payload = {
         "model": model,
@@ -144,7 +160,7 @@ def _chat(
         "options": {
             "temperature": TEMPERATURE,
             "num_ctx": CONTEXT_TOKENS,
-            "num_predict": MAX_OUTPUT_TOKENS,
+            "num_predict": max_tokens,
         },
         "tools": [
             {

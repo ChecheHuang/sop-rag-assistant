@@ -19,14 +19,20 @@ def _client(api_key: str | None) -> anthropic.Anthropic:
 
 
 def stream_answer(
-    *, api_key: str | None, model: str, system: str, user_message: str
+    *,
+    api_key: str | None,
+    model: str,
+    system: str,
+    user_message: str,
+    max_tokens: int = MAX_TOKENS,
 ) -> Iterator[str | TokenUsage]:
+    """max_tokens 到了就停，已經寫出的文字照樣送出（改寫追問只用第一行，截斷不影響）。"""
     client = _ready_client(api_key)
     with (
         _translated_errors(),
         client.messages.stream(
             model=model,
-            max_tokens=MAX_TOKENS,
+            max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": user_message}],
             # 依片段回答不需要深度推理，low 讓回應更快、更省 token

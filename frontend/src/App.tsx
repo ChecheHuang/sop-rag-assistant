@@ -17,7 +17,7 @@ import { LoginPanel } from './components/LoginPanel'
 import { SourcePanel } from './components/SourcePanel'
 import { UsagePanel } from './components/UsagePanel'
 import { historyFor } from './lib/conversation'
-import { applyEvent, setConfirmation } from './lib/turns'
+import { applyEvent, finishStream, isCreatingOrder, setConfirmation } from './lib/turns'
 import type { Citation, Confirmation, DocumentInfo, Mode, Turn, User } from './types'
 
 type DraftTarget = { turnId: number; stepIndex: number }
@@ -121,8 +121,7 @@ export default function App() {
         history,
         onEvent: (event) => updateTurn(id, (turn) => applyEvent(turn, event)),
       })
-      // 串流意外中斷、沒收到 citations 時也要結束「回答中」狀態
-      updateTurn(id, (turn) => (turn.status === 'streaming' ? { ...turn, status: 'done' } : turn))
+      updateTurn(id, finishStream)
     } catch (error) {
       updateTurn(id, (turn) => ({
         ...turn,
@@ -184,6 +183,7 @@ export default function App() {
             <ChatPanel
               turns={turns}
               isAsking={isAsking}
+              canStartOver={!isAsking && !isCreatingOrder(turns)}
               hasDocuments={documents.length > 0}
               selected={
                 selected && {

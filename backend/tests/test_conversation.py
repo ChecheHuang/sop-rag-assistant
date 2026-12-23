@@ -1,5 +1,7 @@
 """多輪追問的純函式：歷史的上限與跳脫、改寫結果的解析、交給模型的訊息。"""
 
+import pytest
+
 from sop_rag.domain.conversation import (
     MAX_HISTORY_TURNS,
     MAX_REWRITTEN_CHARS,
@@ -93,3 +95,35 @@ def test_agent_question_without_history_is_the_question_itself():
     assert agent_question(history=(), question="CNC-A01 有沒有維修單？") == "CNC-A01 有沒有維修單？"
     with_history = agent_question(history=[TURN], question="那 B 呢？")
     assert with_history.startswith("<history>") and with_history.endswith("問題：那 B 呢？")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "改寫後的問題：\nPN-2002-B 的檢驗標準是什麼？",
+        "以下是改寫後的問題：\nPN-2002-B 的檢驗標準是什麼？",
+        "**改寫後的問題：** PN-2002-B 的檢驗標準是什麼？",
+        "- `PN-2002-B 的檢驗標準是什麼？`",
+    ],
+)
+def test_parse_rewritten_skips_labels_and_markdown(text):
+    assert parse_rewritten(text, fallback="那 B 呢？") == "PN-2002-B 的檢驗標準是什麼？"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 模型直接回答了：帶引用編號，或是不像問句的敘述
+        "PN-2002-B 的允收標準是 ΔE ≤ 1.0 [1]。",
+        "PN-2002-B 的允收標準是 ΔE ≤ 1.0。",
+        "改寫後的問題：",
+    ],
+)
+def test_parse_rewritten_falls_back_when_the_output_looks_like_an_answer(text):
+    assert parse_rewritten(text, fallback="那 B 呢？") == "那 B 呢？"
+
+
+def test_parse_rewritten_accepts_questions_without_a_question_mark():
+    assert parse_rewritten("設備課收到通知後多久內要到場", fallback="x") == (
+        "設備課收到通知後多久內要到場"
+    )

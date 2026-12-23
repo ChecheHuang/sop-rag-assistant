@@ -83,7 +83,8 @@ export type Turn = {
   answer: string
   steps: ToolStep[]
   citations: Citation[]
-  status: 'streaming' | 'done' | 'error'
+  /** incomplete：串流結束了卻沒收到 citations（連線中途斷掉），回答可能只有一半 */
+  status: 'streaming' | 'done' | 'incomplete' | 'error'
   error?: string
   faithfulness?: Faithfulness
 }
