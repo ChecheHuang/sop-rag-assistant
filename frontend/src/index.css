@@ -369,7 +369,13 @@ button.cite:hover,
   color: var(--muted);
 }
 
-.ask .modes button.active {
+/* 回答中模式鈕停用，但不要套用送出鈕的停用底色 */
+.ask .modes button:disabled {
+  background: var(--surface);
+}
+
+.ask .modes button.active,
+.ask .modes button.active:disabled {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
