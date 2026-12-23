@@ -216,3 +216,26 @@ def test_context_window_is_set_explicitly(fake_ollama):
 
     # 不設的話 Ollama 用很小的預設值，超過的 prompt 會被默默截掉
     assert fake_ollama["requests"][0]["options"]["num_ctx"] == ollama.CONTEXT_TOKENS
+
+
+def test_output_length_is_capped_so_a_looping_model_stops(fake_ollama):
+    fake_ollama["lines"] = [{"message": {"content": "好"}, "done": True}]
+
+    list(
+        ollama.stream_answer(
+            base_url=fake_ollama["base_url"], model="m", system="", user_message="問題"
+        )
+    )
+
+    # 不設的話沒有上限：小模型陷入重複輸出時會一直跑到逾時（實際發生過，5 分鐘）
+    assert fake_ollama["requests"][0]["options"]["num_predict"] == ollama.MAX_OUTPUT_TOKENS
+
+
+def test_timeout_is_not_reported_as_unreachable(monkeypatch):
+    def time_out(*args, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(ollama.request, "urlopen", time_out)
+
+    with pytest.raises(LlmError, match="太久沒有回應"):
+        list(ollama.stream_answer(base_url="http://x", model="m", system="", user_message="問題"))

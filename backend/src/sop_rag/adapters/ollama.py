@@ -21,6 +21,8 @@ TEMPERATURE = 0.1
 # Ollama 預設的 context 很小（數千 token），超過的 prompt 會從前面默默截掉，系統提示就不見了；
 # 六個切塊加工具規格與幾輪工具結果會超過，所以明確指定。8GB 顯示卡跑 7B 模型還放得下
 CONTEXT_TOKENS = 8192
+# 小模型偶爾會陷入重複輸出，不設上限就一直跑到逾時；正常的回答與工具呼叫遠低於這個數字
+MAX_OUTPUT_TOKENS = 2048
 
 
 def stream_answer(
@@ -139,7 +141,11 @@ def _chat(
         "model": model,
         "messages": list(messages),
         "stream": True,
-        "options": {"temperature": TEMPERATURE, "num_ctx": CONTEXT_TOKENS},
+        "options": {
+            "temperature": TEMPERATURE,
+            "num_ctx": CONTEXT_TOKENS,
+            "num_predict": MAX_OUTPUT_TOKENS,
+        },
         "tools": [
             {
                 "type": "function",
@@ -188,8 +194,10 @@ def _translated_errors(*, base_url: str, model: str) -> Iterator[None]:
         raise LlmError("Ollama 的回應格式不正確（可能中途斷線）") from format_error
     except (http.client.HTTPException, ConnectionError) as dropped:
         raise LlmError("Ollama 回應到一半斷線了") from dropped
-    # URLError：連不上；TimeoutError：連上了但等不到輸出
-    except (error.URLError, TimeoutError) as connection_error:
+    except TimeoutError as timeout:
+        # 連上了但等不到輸出：模型還在載入，或這台機器跑不動
+        raise LlmError("Ollama 太久沒有回應，請稍後再試") from timeout
+    except error.URLError as connection_error:
         raise LlmError(
             f"連不上 Ollama（{base_url}）：請確認已啟動，"
             "Docker 用 `docker compose --profile local-llm up -d`"
