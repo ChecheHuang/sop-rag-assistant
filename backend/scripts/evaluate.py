@@ -987,8 +987,7 @@ def main() -> None:
             )
             note = (
                 f"這一節由 `scripts/evaluate.py --tamper` 單獨重跑，回答與檢查都用 "
-                f"`{model_name(settings)}`；回答是重新產生的，跟上面幾節不是同一批回答，"
-                "上面幾節的模型若不同，數字也不能直接比較。"
+                f"`{model_name(settings)}`；回答是重新產生的，跟上面幾節不是同一批回答。"
                 f"這次跑完題庫 {len(questions)} 題中的 {completed} 題"
                 + ("。" if completed == len(questions) else "（LLM 重試後仍失敗而停止）。")
             )
