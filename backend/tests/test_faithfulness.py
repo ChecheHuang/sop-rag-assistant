@@ -153,6 +153,71 @@ def test_a_line_with_only_citations_only_goes_to_the_nearest_block_before_it():
     assert (first.context, second.context) == ((), (2,))
 
 
+def contexts(answer, count=2):
+    return [s.context for s in answer_sentences(answer, count=count)]
+
+
+def test_a_lead_in_with_bold_and_citation_before_the_colon_still_introduces_the_list():
+    assert contexts("**規格 [1]：**\n\n- 油壓 5 MPa") == [(), (1,)]
+
+
+def test_a_lead_in_only_introduces_the_next_paragraph():
+    # 冒號後面接的段落併進來，再下一段沒有訊號，獨立
+    assert contexts("規格如下 [1]：\n\n- 油壓 5 MPa\n\n另外，備品放在 B 倉。") == [(), (1,), ()]
+
+
+def test_lead_ins_do_not_chain():
+    assert contexts("潤滑油規格如下 [1]：\n\n注意：\n\n油壓維持在 5 MPa。") == [(), (1,), ()]
+
+
+def test_a_list_item_ending_with_a_colon_is_not_a_lead_in():
+    answer = "- 潤滑油每 500 小時更換 [1]\n- 其他注意事項：\n\n油壓維持在 5 MPa。"
+
+    assert contexts(answer) == [(), (1,), ()]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["- 潤滑油更換 [1]\n\n1. 油壓維持在 5 MPa", "1. 潤滑油更換 [1]\n\n- 油壓維持在 5 MPa"],
+)
+def test_ordered_and_unordered_lists_are_different_blocks(answer):
+    assert contexts(answer) == [(), ()]
+
+
+def test_ordered_items_separated_by_blank_lines_are_one_list():
+    assert contexts("1. 關機\n\n2. 斷電 [1]") == [(1,), ()]
+
+
+@pytest.mark.parametrize("last_line", ["* * *", "- - -", "- ", "1. "])
+def test_rules_and_empty_bullets_are_not_list_items(last_line):
+    # 分隔線、空的條列符號不是清單項目（跟前端一樣），後面的清單不算接續
+    assert contexts(f"- 甲甲\n{last_line}\n\n- 乙乙 [1]") == [(), ()]
+
+
+def test_years_and_full_width_numbers_are_not_ordered_items():
+    # 「2024.」超過 3 位數、「１.」是全形數字，前端都不當成清單；兩段之間就沒有「同一個清單」可併
+    assert contexts("1. 甲甲 [1]\n\n2024. 年度報告") == [(), ()]
+    assert contexts("1. 甲甲 [1]\n\n１. 乙乙") == [(), ()]
+
+
+def test_lines_inside_code_fences_are_not_list_items_or_lead_ins():
+    answer = "- 設定值 [1]\n\n```\n- 範例：\n```\n\n- 油壓 5 MPa"
+
+    assert contexts(answer)[-1] == ()
+
+
+def test_windows_line_breaks_separate_paragraphs_and_keep_positions():
+    answer = (
+        "潤滑油每 500 小時更換 [1]。\r\n\r\n油壓維持在 5 MPa。\r\n\r\n檢驗如下：\r\n\r\n- 外觀 [2]"
+    )
+
+    first, second, lead_in, item = answer_sentences(answer, count=2)
+
+    assert (second.context, lead_in.context) == ((), (2,))
+    assert answer[second.start : second.end] == "油壓維持在 5 MPa。"
+    assert answer[item.start : item.end] == "- 外觀 [2]"
+
+
 def test_check_message_marks_items_cited_at_the_end_of_the_list_with_context():
     message = build_check_message(
         sentences=answer_sentences(CITED_ON_ITS_OWN_LINE, count=3), hits=HITS

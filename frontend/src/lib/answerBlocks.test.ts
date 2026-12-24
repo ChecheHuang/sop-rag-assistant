@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { answerBlocks } from './answerBlocks'
+import { answerRuns } from './faithfulness'
 
 const text = (value: string) => ({ type: 'text', text: value, unsupported: [] })
 const item = (value: string) => ({ text: value, unsupported: [] })
@@ -78,6 +79,41 @@ describe('answerBlocks：清單', () => {
     expect(answerBlocks({ answer: '第一段。\n\n第二段。', unsupported: [] })).toEqual([text('第一段。\n\n第二段。')])
   })
 
+  it('tab 或多個空白縮排的項目也認得', () => {
+    const [list] = answerBlocks({ answer: '\t- 甲\n    - 乙', unsupported: [] })
+
+    expect(list).toEqual({ type: 'list', isOrdered: false, start: 1, items: [item('甲'), item('乙')] })
+  })
+
+  it('後面還沒有字的條列符號（串流中）不畫成空項目', () => {
+    expect(answerBlocks({ answer: '- 甲\n- ', unsupported: [] })).toEqual([
+      { type: 'list', isOrdered: false, start: 1, items: [item('甲')] },
+      text('- '),
+    ])
+    expect(answerBlocks({ answer: '1. ', unsupported: [] })).toEqual([text('1. ')])
+  })
+
+  it('分隔線與年份開頭的行不是清單', () => {
+    for (const answer of ['* * *', '- - -', '2024. 年度報告', '１. 全形數字'])
+      expect(answerBlocks({ answer, unsupported: [] })).toEqual([text(answer)])
+  })
+
+  it('程式碼圍欄裡的「- 」當文字，圍欄外照樣是清單', () => {
+    const answer = '```\n- 範例\n```\n- 甲'
+
+    expect(answerBlocks({ answer, unsupported: [] })).toEqual([
+      text('```\n- 範例\n```'),
+      { type: 'list', isOrdered: false, start: 1, items: [item('甲')] },
+    ])
+  })
+
+  it('Windows 換行的 \\r 不留在項目裡', () => {
+    expect(answerBlocks({ answer: '如下：\r\n\r\n- 甲\r\n- 乙', unsupported: [] })).toEqual([
+      text('如下：'),
+      { type: 'list', isOrdered: false, start: 1, items: [item('甲'), item('乙')] },
+    ])
+  })
+
   it('空回答（串流剛開始）不產生任何段落', () => {
     expect(answerBlocks({ answer: '', unsupported: [] })).toEqual([])
   })
@@ -103,6 +139,29 @@ describe('answerBlocks：沒依據的位置', () => {
     const [, paragraph] = answerBlocks({ answer, unsupported: [{ start, end: start + 3 }] })
 
     expect(paragraph).toEqual({ type: 'text', text: '乙句。丙句。', unsupported: [{ start: 3, end: 6 }] })
+  })
+
+  it('位置是 UTF-16 單位：表情符號在前面也不會錯開', () => {
+    const answer = '😀說明：\n- 甲 [1]\n- 乙 [1]'
+    const start = answer.indexOf('- 乙')
+
+    const [, list] = answerBlocks({ answer, unsupported: [{ start, end: answer.length }] })
+
+    expect(list.type === 'list' && list.items[1]).toEqual({ text: '乙 [1]', unsupported: [{ start: 0, end: 5 }] })
+  })
+
+  it('句子邊界在粗體中間時，換算後交給 answerRuns 仍是粗體、不印出 **', () => {
+    const answer = '- **甲 [1]。乙 [1]。**'
+    const start = answer.indexOf('乙')
+
+    const [list] = answerBlocks({ answer, unsupported: [{ start, end: start + '乙 [1]。'.length }] })
+    const slice = list.type === 'list' ? list.items[0] : null
+
+    expect(slice?.text).toBe('**甲 [1]。乙 [1]。**')
+    expect(answerRuns({ answer: slice!.text, unsupported: slice!.unsupported })).toEqual([
+      { text: '甲 [1]。', isBold: true, isUnsupported: false, endsUnsupported: false },
+      { text: '乙 [1]。', isBold: true, isUnsupported: true, endsUnsupported: true },
+    ])
   })
 
   it('超出回答範圍的位置略過', () => {

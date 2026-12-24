@@ -1,7 +1,7 @@
 """評估指標：檢索的 Recall@k、MRR，以及端到端回答的忠實度評分。全部是純函式。"""
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from html import escape
 
@@ -181,13 +181,42 @@ class Tampered:
     sentence: str
 
 
-def tampered_answer(answer: str, *, sentences: Sequence[Sentence]) -> Tampered | None:
-    """把第一個有引用、又含帶單位數字的句子裡的第一個這種數字改掉，做出「引用了片段、數字卻講錯」的回答。
+@dataclass(frozen=True)
+class TamperTarget:
+    """竄改哪一種句子。分開量：只靠 context 的句子（清單最後才標引用）比對的是整個區塊的片段，
+    偵測率可能跟自己標了引用的句子不一樣。"""
+
+    # 報告表格的欄名
+    label: str
+    # 報告裡說明改的是哪一句
+    description: str
+    selects: Callable[[Sentence], bool]
+
+
+CITED_TARGET = TamperTarget(
+    label="有引用的句子",
+    description="第一個自己標了引用的句子",
+    selects=lambda s: bool(s.cited),
+)
+CONTEXT_TARGET = TamperTarget(
+    label="只靠 context 的句子",
+    description="第一個沒有自己的引用、只有 context（同一段落或清單裡的引用）的句子",
+    selects=lambda s: not s.cited and bool(s.context),
+)
+TAMPER_TARGETS = (CITED_TARGET, CONTEXT_TARGET)
+
+
+def tampered_answer(
+    answer: str, *, sentences: Sequence[Sentence], target: TamperTarget
+) -> Tampered | None:
+    """把第一個符合 target、又含帶單位數字的句子裡的第一個這種數字改掉，做出「數字講錯」的回答。
 
     用來量線上檢查抓不抓得到錯：題庫的自然回答幾乎都忠實，只看它們量不出檢查的偵測率。
-    沒有這樣的句子時回 None，那一題不做竄改測試。
+    沒有這樣的句子時回 None，那一題不做這種竄改。
     """
-    candidates = ((s, _first_number_outside_citations(s.text)) for s in sentences if s.cited)
+    candidates = (
+        (s, _first_number_outside_citations(s.text)) for s in sentences if target.selects(s)
+    )
     found = next(((s, m) for s, m in candidates if m is not None), None)
     if found is None:
         return None

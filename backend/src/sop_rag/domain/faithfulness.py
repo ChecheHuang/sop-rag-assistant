@@ -43,10 +43,16 @@ _CLOSING = " 。；;*_」』）)\"'”’"
 # 去掉這些之後還有字，才算一個要檢查的句子（條列符號、標點、引用編號、程式碼圍欄、表格線都不算內容）
 _NOT_CONTENT = re.compile(r"[\s\-*#>•·、，,。！？!?；;：:（）()「」『』\d.`|_]+")
 # 空白行隔開的是不同段落；沒有引用的句子只參考同一區塊（段落或一整個清單）裡的引用
-_BLANK_LINE = re.compile(r"\n[ \t]*\n")
+# Windows 換行（\r\n）的空白行是「\n\r\n」，\r 也算空白
+_BLANK_LINE = re.compile(r"\n[ \t\r]*\n")
 _LINE = re.compile(r"[^\n]+")
-# 條列項目：「* 」「- 」「1. 」開頭（前面可以縮排）；跟前端 lib/answerBlocks.ts 認得的一樣
-_LIST_ITEM = re.compile(r"[ \t]*(?:[*-]|\d+\.)[ \t]+")
+# 條列項目：「* 」「- 」「1. 」開頭（可縮排）、後面要有字；跟前端 lib/answerBlocks.ts 一樣。
+# 編號限 1～3 位 ASCII 數字（Python 的 \d 也認全形數字，JavaScript 不認）；「2024. 年度」不是清單
+_UNORDERED_ITEM = re.compile(r"[ \t]*[*-][ \t]+(?=\S)")
+_ORDERED_ITEM = re.compile(r"[ \t]*[0-9]{1,3}\.[ \t]+(?=\S)")
+# 整行只有 *、-、空白的是分隔線（「* * *」「- - -」），不是清單項目
+_RULE = re.compile(r"[ \t*-]+\s*")
+_FENCE = "```"
 # 「如下：」結尾的段落是在介紹下一段
 _LEAD_IN_END = ("：", ":")
 
@@ -87,6 +93,15 @@ class _Piece:
 class _Line:
     start: int
     text: str
+    # 在程式碼圍欄裡（含圍欄那一行）：裡面的「- 」「：」不是版面訊號
+    is_code: bool = False
+
+
+@dataclass(frozen=True)
+class _Paragraph:
+    lines: tuple[_Line, ...]
+    # 是不是靠前一段的冒號併進來的；這種段落不能再用自己的冒號拉下一段（不連鎖）
+    is_led_in: bool = False
 
 
 def answer_sentences(answer: str, *, count: int) -> tuple[Sentence, ...]:
@@ -94,9 +109,13 @@ def answer_sentences(answer: str, *, count: int) -> tuple[Sentence, ...]:
 
     count 是片段數，用來丟掉模型編造的編號（跟 cited_numbers 一樣）。
     """
-    lines = [
-        _Line(start=m.start(), text=m.group()) for m in _LINE.finditer(answer) if m.group().strip()
-    ]
+    lines = _marked_code(
+        [
+            _Line(start=m.start(), text=m.group())
+            for m in _LINE.finditer(answer)
+            if m.group().strip()
+        ]
+    )
     blocks = _line_blocks(answer=answer, lines=lines)
     # 區塊的引用從整段原文算：只有「[1]」的那一行不算句子，但它的引用要算進去
     block_cites = {
@@ -208,9 +227,12 @@ def _attach_trailing_citations(pieces: Sequence[str]) -> list[str]:
 def _line_blocks(*, answer: str, lines: Sequence[_Line]) -> list[int]:
     """每一行屬於哪個區塊。區塊是空白行隔開的段落，再把下面三種段落併進前一段：
 
-    - 只有引用編號（「…每批\\n\\n[1]」）：它標的是前一段的內容
-    - 前一段以清單項目結尾、這段以清單項目開頭：項目之間空一行，仍是同一個清單
-    - 前一段以冒號結尾（「檢驗標準如下：」）：前一段是在介紹這一段
+    - 只有引用編號（「…每批\\n\\n[1]」）：它標的是前一段的內容。只往前併：
+      回答一開頭就是「[1]」的話，它的引用不分給後面（寧可少給參考，不要給錯）
+    - 前一段以清單項目結尾、這段以同一種清單項目開頭（無序接無序、有序接有序）：
+      項目之間空一行，Markdown 仍當成同一個清單，前端也畫成一個
+    - 前一段以冒號結尾（「檢驗標準如下：」），而且那一行不是清單項目：前一段是在介紹這一段。
+      不連鎖：靠冒號併進來的段落，自己又以冒號結尾，不再拉下一段
 
     其他空白行隔開的段落各自獨立，不同主題的引用不互相套用。
     """
@@ -218,33 +240,68 @@ def _line_blocks(*, answer: str, lines: Sequence[_Line]) -> list[int]:
     paragraph_of = [sum(start <= line.start for start in paragraph_starts) for line in lines]
     order = list(dict.fromkeys(paragraph_of))
     paragraphs = [
-        [line.text for line, p in zip(lines, paragraph_of, strict=True) if p == paragraph]
+        tuple(line for line, p in zip(lines, paragraph_of, strict=True) if p == paragraph)
         for paragraph in order
     ]
-    starts_block = [
-        index == 0 or not _joins_previous(previous=paragraphs[index - 1], current=paragraph)
-        for index, paragraph in enumerate(paragraphs)
-    ]
-    # 區塊編號 = 到這段為止開了幾個新區塊
-    block_of = {p: sum(starts_block[: i + 1]) for i, p in enumerate(order)}
+
+    def add(
+        merged: list[tuple[int, _Paragraph]], lines: tuple[_Line, ...]
+    ) -> list[tuple[int, _Paragraph]]:
+        if not merged:
+            return [(0, _Paragraph(lines=lines))]
+        block, previous = merged[-1]
+        current = _Paragraph(lines=lines)
+        if _is_citations_only(current) or _continues_list(previous=previous, current=current):
+            return [*merged, (block, current)]
+        if _is_lead_in(previous):
+            return [*merged, (block, _Paragraph(lines=lines, is_led_in=True))]
+        return [*merged, (block + 1, current)]
+
+    block_of = {p: block for p, (block, _) in zip(order, reduce(add, paragraphs, []), strict=True)}
     return [block_of[p] for p in paragraph_of]
 
 
-def _joins_previous(*, previous: Sequence[str], current: Sequence[str]) -> bool:
-    is_citations_only = not any(map(_has_content, current)) and any(
-        CITATION_PATTERN.search(line) for line in current
-    )
-    is_same_list = _is_list_item(previous[-1]) and _is_list_item(current[0])
-    return is_citations_only or is_same_list or _is_lead_in(previous[-1])
+def _marked_code(lines: Sequence[_Line]) -> list[_Line]:
+    """標出程式碼圍欄裡的行（含開、關圍欄的那兩行）。"""
+
+    def mark(state: tuple[list[_Line], bool], line: _Line) -> tuple[list[_Line], bool]:
+        marked, in_fence = state
+        is_fence = line.text.lstrip().startswith(_FENCE)
+        is_code = in_fence or is_fence
+        return [
+            *marked,
+            _Line(start=line.start, text=line.text, is_code=is_code),
+        ], in_fence != is_fence
+
+    return reduce(mark, lines, ([], False))[0]
 
 
-def _is_list_item(line: str) -> bool:
-    return _LIST_ITEM.match(line) is not None
+def _is_citations_only(paragraph: _Paragraph) -> bool:
+    texts = [line.text for line in paragraph.lines]
+    return not any(map(_has_content, texts)) and any(map(CITATION_PATTERN.search, texts))
 
 
-def _is_lead_in(line: str) -> bool:
+def _continues_list(*, previous: _Paragraph, current: _Paragraph) -> bool:
+    kind = _list_kind(previous.lines[-1])
+    return kind is not None and kind == _list_kind(current.lines[0])
+
+
+def _list_kind(line: _Line) -> str | None:
+    if line.is_code or _RULE.fullmatch(line.text):
+        return None
+    if _UNORDERED_ITEM.match(line.text):
+        return "unordered"
+    if _ORDERED_ITEM.match(line.text):
+        return "ordered"
+    return None
+
+
+def _is_lead_in(paragraph: _Paragraph) -> bool:
+    last = paragraph.lines[-1]
+    if paragraph.is_led_in or last.is_code or _list_kind(last) is not None:
+        return False
     # 冒號後面可能還跟著引用編號或粗體的 **：「步驟如下 [1]：」「**檢驗標準：**」
-    return CITATION_PATTERN.sub("", line).rstrip(" \t*_").endswith(_LEAD_IN_END)
+    return CITATION_PATTERN.sub("", last.text).rstrip(" \t\r*_").endswith(_LEAD_IN_END)
 
 
 def _has_content(piece: str) -> bool:

@@ -10,30 +10,50 @@ export type AnswerBlock =
 type Line = { start: number; end: number; text: string }
 type Segment = { type: 'text'; lines: Line[] } | { type: 'list'; isOrdered: boolean; start: number; items: Span[] }
 
-// 「* 」「- 」「1. 」開頭的行是清單項目（前面可以縮排）；跟後端 domain/faithfulness.py 的 _LIST_ITEM 一樣。
-// 縮排的子項目不另外做巢狀，攤平在同一個清單裡
-const LIST_ITEM = /^[ \t]*(?:[*-]|(\d+)\.)[ \t]+/
+// 「* 」「- 」「1. 」開頭、後面有字的行是清單項目（前面可以縮排）；跟後端 domain/faithfulness.py 的
+// _UNORDERED_ITEM／_ORDERED_ITEM 一樣。編號限 1～3 位，「2024. 年度報告」不是清單；串流中剛出現、
+// 後面還沒有字的「* 」也先不當項目，免得畫出空的項目。縮排的子項目不另外做巢狀，攤平在同一個清單裡
+const LIST_ITEM = /^[ \t]*(?:[*-]|([0-9]{1,3})\.)[ \t]+(?=\S)/
+// 整行只有 *、-、空白的是分隔線（「* * *」），不是項目
+const RULE = /^[ \t*-]+\s*$/
+const FENCE = '```'
 
+// Windows 換行（\r\n）的 \r 不算在行裡，項目內容不會多一個 \r
 const toLines = (answer: string): Line[] =>
-  answer.split('\n').reduce<Line[]>((lines, text) => {
-    const start = lines.length ? lines[lines.length - 1].end + 1 : 0
-    return [...lines, { start, end: start + text.length, text }]
-  }, [])
+  answer.split('\n').reduce<{ lines: Line[]; next: number }>(
+    ({ lines, next }, raw) => {
+      const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+      return { lines: [...lines, { start: next, end: next + text.length, text }], next: next + raw.length + 1 }
+    },
+    { lines: [], next: 0 },
+  ).lines
 
 const isBlank = (line: Line) => line.text.trim() === ''
 
+const appendText = (segments: Segment[], line: Line): Segment[] => {
+  const last = segments[segments.length - 1]
+  if (last?.type === 'text') return [...segments.slice(0, -1), { ...last, lines: [...last.lines, line] }]
+  return [...segments, { type: 'text', lines: [line] }]
+}
+
 const addLine = (segments: Segment[], line: Line): Segment[] => {
   const last = segments[segments.length - 1]
-  const match = LIST_ITEM.exec(line.text)
-  if (!match) {
-    if (last?.type === 'text') return [...segments.slice(0, -1), { ...last, lines: [...last.lines, line] }]
-    return [...segments, { type: 'text', lines: [line] }]
-  }
+  const match = RULE.test(line.text) ? null : LIST_ITEM.exec(line.text)
+  if (!match) return appendText(segments, line)
   const isOrdered = match[1] !== undefined
   const item = { start: line.start + match[0].length, end: line.end }
   if (last?.type === 'list' && last.isOrdered === isOrdered)
     return [...segments.slice(0, -1), { ...last, items: [...last.items, item] }]
   return [...segments, { type: 'list', isOrdered, start: isOrdered ? Number(match[1]) : 1, items: [item] }]
+}
+
+type Parsing = { segments: Segment[]; isInFence: boolean }
+
+/** 程式碼圍欄裡（含開、關圍欄的那兩行）都當文字，裡面的「- 」不畫成清單 */
+const addLineOutsideCode = ({ segments, isInFence }: Parsing, line: Line): Parsing => {
+  const isFence = line.text.trimStart().startsWith(FENCE)
+  if (isInFence || isFence) return { segments: appendText(segments, line), isInFence: isInFence !== isFence }
+  return { segments: addLine(segments, line), isInFence }
 }
 
 /** 清單前後的空白行交給清單的邊距；只剩空白行的文字段拿掉之後，項目之間空一行的同一個清單要接回來 */
@@ -69,8 +89,8 @@ export const answerBlocks = ({ answer, unsupported }: { answer: string; unsuppor
   // 跟 answerRuns 一樣：超出回答範圍的位置直接略過，不要裁成一小段標錯字
   const ranges = unsupported.filter((r) => 0 <= r.start && r.start < r.end && r.end <= answer.length)
   return toLines(answer)
-    .reduce(addLine, [])
-    .map(trimBlankLines)
+    .reduce(addLineOutsideCode, { segments: [], isInFence: false })
+    .segments.map(trimBlankLines)
     .filter((segment) => segment !== null)
     .reduce(mergeLists, [])
     .map((segment) => {

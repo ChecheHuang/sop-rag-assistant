@@ -5,6 +5,8 @@ import pytest
 
 from sop_rag.domain.chunking import chunk_sections
 from sop_rag.domain.evaluation import (
+    CITED_TARGET,
+    CONTEXT_TARGET,
     Evidence,
     GradedClaim,
     Tampered,
@@ -153,7 +155,7 @@ def test_tampering_changes_the_first_quantity_of_a_cited_sentence():
     )
     sentences = answer_sentences(answer, count=2)
 
-    tampered = tampered_answer(answer, sentences=sentences)
+    tampered = tampered_answer(answer, sentences=sentences, target=CITED_TARGET)
 
     # 序號、章節、型號、料號都不是量，不改；改的是第一個帶單位的數字
     assert tampered == Tampered(
@@ -165,4 +167,31 @@ def test_tampering_changes_the_first_quantity_of_a_cited_sentence():
 def test_tampering_skips_answers_without_cited_numbers():
     answer = "保養 500 小時沒有引用。外觀無刮傷，用 VG32 [1]。"
 
-    assert tampered_answer(answer, sentences=answer_sentences(answer, count=1)) is None
+    assert (
+        tampered_answer(answer, sentences=answer_sentences(answer, count=1), target=CITED_TARGET)
+        is None
+    )
+
+
+def test_context_tampering_changes_a_list_item_cited_only_at_the_end_of_the_list():
+    answer = "保養如下：\n\n- 潤滑油每 500 小時更換\n- 油壓 4.5 MPa [1]"
+    sentences = answer_sentences(answer, count=1)
+
+    tampered = tampered_answer(answer, sentences=sentences, target=CONTEXT_TARGET)
+
+    # 有引用的最後一項不改；改的是只靠 context 的那一項（開場「保養如下：」沒有數字）
+    assert tampered == Tampered(
+        answer=answer.replace("500 小時", "507 小時"), sentence="- 潤滑油每 507 小時更換"
+    )
+    assert tampered_answer(answer, sentences=sentences, target=CITED_TARGET).sentence == (
+        "- 油壓 11.5 MPa [1]"
+    )
+
+
+def test_context_tampering_skips_sentences_without_any_citation_nearby():
+    answer = "潤滑油每 500 小時更換 [1]。\n\n油壓 4.5 MPa。"
+
+    assert (
+        tampered_answer(answer, sentences=answer_sentences(answer, count=1), target=CONTEXT_TARGET)
+        is None
+    )
