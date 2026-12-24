@@ -17,9 +17,11 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, StringConstraints
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from sop_rag.adapters import ask_logs, db, document_store, embedding, llm
 from sop_rag.adapters.document_store import StoredDocument
@@ -113,24 +115,46 @@ def get_conn() -> Iterator[psycopg.Connection]:
 Conn = Annotated[psycopg.Connection, Depends(get_conn)]
 
 
-def current_user(
-    conn: Conn, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
-) -> User:
-    unauthorized = HTTPException(
-        status.HTTP_401_UNAUTHORIZED,
-        "請先登入",
-        headers={"WWW-Authenticate": "Bearer"},
+def unauthorized() -> HTTPException:
+    return HTTPException(
+        status.HTTP_401_UNAUTHORIZED, "請先登入", headers={"WWW-Authenticate": "Bearer"}
     )
+
+
+def verified_username(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+) -> str:
+    """只驗 token 的簽章與到期時間，不碰資料庫。"""
     if credentials is None:
-        raise unauthorized
+        raise unauthorized()
     try:
-        return auth.authenticate(
-            conn=conn,
-            token=credentials.credentials,
-            key=auth.signing_key(get_settings().auth_secret),
+        return auth.token_subject(
+            token=credentials.credentials, key=auth.signing_key(get_settings().auth_secret)
         )
     except auth.InvalidTokenError as error:
-        raise unauthorized from error
+        raise unauthorized() from error
+
+
+VerifiedUsername = Annotated[str, Depends(verified_username)]
+
+
+def get_user_conn(_: VerifiedUsername, conn: Conn) -> psycopg.Connection:
+    """需要登入的路由一律用這個拿連線：先驗過 token 簽章才開連線，帶假 token 來打不會佔資料庫。
+
+    依賴照宣告的順序解析，而且同一個請求裡 get_conn 只會建一次（current_user 也用這個），
+    所以不論路由參數怎麼排，開連線都在驗簽章之後。
+    """
+    return conn
+
+
+UserConn = Annotated[psycopg.Connection, Depends(get_user_conn)]
+
+
+def current_user(username: VerifiedUsername, conn: UserConn) -> User:
+    try:
+        return auth.user_named(conn=conn, username=username)
+    except auth.InvalidTokenError as error:
+        raise unauthorized() from error
 
 
 CurrentUser = Annotated[User, Depends(current_user)]
@@ -198,15 +222,40 @@ def get_login_limiter() -> LoginRateLimiter:
     return LoginRateLimiter(limit=get_settings().login_rate_limit_per_minute)
 
 
-def limit_login_attempts(
-    request: Request, limiter: Annotated[LoginRateLimiter, Depends(get_login_limiter)]
-) -> None:
-    """不用登入的登入端點依來源 IP 限流：擋暴力猜密碼，也擋拿大量假 token 來耗驗簽章的 CPU。
+# 不用登入的登入端點；一次 Microsoft 登入用掉 2 次（nonce＋換 token）
+LOGIN_PATHS = frozenset({"/auth/login", "/auth/entra", "/auth/entra/nonce"})
+
+
+class LoginRateLimit:
+    """登入端點依來源 IP 限流：擋暴力猜密碼，也擋拿大量假 token 來耗驗簽章的 CPU。
 
     依 IP 不依帳號：依帳號的話，任何人都能故意打錯別人的密碼把對方鎖住。
+    做成最外層的 ASGI middleware 而不是路由的依賴：FastAPI 在跑依賴之前就讀完並解析 JSON body，
+    放在依賴裡的話，被擋下的來源送格式錯的 body 還是會拿到 422，而且每次都付了解析的成本。
     """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] not in LOGIN_PATHS:
+            await self.app(scope, receive, send)
+            return
+        retry_after = get_login_limiter().admit(login_source(Request(scope)))
+        if retry_after is None:
+            await self.app(scope, receive, send)
+            return
+        response = JSONResponse(
+            {"detail": f"登入嘗試太多次，請 {retry_after} 秒後再試"},
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(retry_after)},
+        )
+        await response(scope, receive, send)
+
+
+def login_source(request: Request) -> str:
     settings = get_settings()
-    address = client_address(
+    return client_address(
         # 拿不到連線對方的位址（例如走 unix socket）時全部算同一桶
         peer=request.client.host if request.client else "unknown",
         # 同一個標頭帶好幾行時接成一串，最後一個仍是最靠近我們的代理附加的
@@ -214,17 +263,9 @@ def limit_login_attempts(
         trusted=settings.trusted_proxy_networks,
         hops=settings.trusted_proxy_hops,
     )
-    retry_after = limiter.admit(address)
-    if retry_after is not None:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            f"登入嘗試太多次，請 {retry_after} 秒後再試",
-            headers={"Retry-After": str(retry_after)},
-        )
 
 
-# 放在路由的 dependencies 最前面：被擋下的請求不會開資料庫連線、不會驗 token
-LOGIN_RATE_LIMITED = [Depends(limit_login_attempts)]
+app.add_middleware(LoginRateLimit)
 
 
 def get_agent_chat(user: CurrentUser, aoi: Aoi) -> AgentChat:
@@ -288,7 +329,7 @@ class LoginOut(BaseModel):
     user: UserOut
 
 
-@app.post("/auth/login", dependencies=LOGIN_RATE_LIMITED)
+@app.post("/auth/login")
 def login(body: LoginIn, conn: Conn) -> LoginOut:
     settings = get_settings()
     try:
@@ -309,7 +350,7 @@ class EntraLoginIn(BaseModel):
     id_token: Annotated[str, StringConstraints(min_length=1, max_length=16_000)]
 
 
-@app.post("/auth/entra", dependencies=LOGIN_RATE_LIMITED)
+@app.post("/auth/entra")
 def login_with_entra(body: EntraLoginIn, conn: Conn, entra: Entra) -> LoginOut:
     """用 Microsoft 登入拿到的 ID token 換本系統的 token。"""
     if entra is None:
@@ -337,7 +378,7 @@ class EntraNonceOut(BaseModel):
     nonce: str
 
 
-@app.get("/auth/entra/nonce", dependencies=LOGIN_RATE_LIMITED)
+@app.get("/auth/entra/nonce")
 def entra_nonce(entra: Entra) -> EntraNonceOut:
     """開 Microsoft 登入視窗前先拿一個 nonce；一次性、10 分鐘內有效。"""
     if entra is None:
@@ -390,7 +431,7 @@ class DocumentOut(BaseModel):
 @app.post("/documents", status_code=status.HTTP_201_CREATED)
 def upload_document(
     file: UploadFile,
-    conn: Conn,
+    conn: UserConn,
     embed: Embed,
     _: DocumentManager,
     allowed_roles: Annotated[list[str] | None, Form()] = None,
@@ -418,7 +459,7 @@ def upload_document(
 
 
 @app.get("/documents")
-def list_documents(conn: Conn, user: CurrentUser) -> list[DocumentOut]:
+def list_documents(conn: UserConn, user: CurrentUser) -> list[DocumentOut]:
     return [
         DocumentOut.of(document)
         for document in document_store.list_documents(conn=conn, role=user.role)
@@ -426,7 +467,7 @@ def list_documents(conn: Conn, user: CurrentUser) -> list[DocumentOut]:
 
 
 @app.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_document(document_id: int, conn: Conn, _: DocumentManager) -> Response:
+def delete_document(document_id: int, conn: UserConn, _: DocumentManager) -> Response:
     if not document_store.delete_document(conn=conn, document_id=document_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "找不到這份文件")
     conn.commit()
@@ -455,7 +496,7 @@ class WorkOrderOut(BaseModel):
 
 
 @app.post("/work-orders", status_code=status.HTTP_201_CREATED)
-def create_work_order(body: WorkOrderIn, conn: Conn, user: OrderCreator) -> WorkOrderOut:
+def create_work_order(body: WorkOrderIn, conn: UserConn, user: OrderCreator) -> WorkOrderOut:
     """使用者確認助理準備的草稿後呼叫；真正寫入維修單的只有這裡（與 MCP server）。"""
     try:
         order = new_work_order(**body.model_dump())
@@ -511,7 +552,7 @@ class CitationOut(BaseModel):
 @app.post("/ask", response_class=EventSourceResponse)
 def ask(
     body: AskIn,
-    conn: Conn,
+    conn: UserConn,
     embed: Embed,
     rerank: Rerank,
     user: CurrentUser,
@@ -546,7 +587,7 @@ def ask(
 @app.post("/agent", response_class=EventSourceResponse)
 def agent(
     body: AskIn,
-    conn: Conn,
+    conn: UserConn,
     embed: Embed,
     rerank: Rerank,
     user: CurrentUser,
@@ -702,7 +743,7 @@ class AskLogPageOut(BaseModel):
 
 @app.get("/ask-logs")
 def list_ask_logs(
-    conn: Conn,
+    conn: UserConn,
     _: UsageViewer,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
@@ -746,7 +787,7 @@ class UsageSummaryOut(BaseModel):
 
 @app.get("/ask-logs/summary")
 def ask_log_summary(
-    conn: Conn, _: UsageViewer, days: Annotated[int, Query(ge=1, le=90)] = 7
+    conn: UserConn, _: UsageViewer, days: Annotated[int, Query(ge=1, le=90)] = 7
 ) -> UsageSummaryOut:
     """最近幾天（含今天，台灣日期）的使用狀況。"""
     since = window_start(now=datetime.now(UTC), days=days)

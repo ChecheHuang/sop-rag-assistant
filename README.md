@@ -182,7 +182,8 @@ MCP 沒有登入畫面，一律以 `MCP_USERNAME` 這個帳號的身分執行，
 - **文件權限寫在查詢條件裡**：`documents.allowed_roles` 記錄限定的角色，向量搜尋與關鍵字搜尋的 `WHERE` 都帶上角色。看不到的切塊不會被取出來，也就不可能進到 prompt。先搜出來再請模型「不要講」是擋不住的。
 - **登入**：密碼用 scrypt 雜湊；登入後拿到簽章過的 token（JWT，HS256，8 小時），放在瀏覽器的 sessionStorage。token 裡只放帳號，角色每次請求都查資料庫，改角色才會立刻生效。
 - **簽章金鑰**：設 `AUTH_SECRET`；沒設的話每次啟動隨機產生一把（重啟後要重新登入）。不放寫死的預設值，因為這是公開的 repo，寫死等於任何人都能自己簽一張管理員的 token。
-- **登入限流**：不用登入的三個登入端點（`/auth/login`、`/auth/entra`、`/auth/entra/nonce`）依來源 IP 合計每分鐘 30 次（`LOGIN_RATE_LIMIT_PER_MINUTE`，固定視窗），超過回 429、帶 `Retry-After` 與「登入嘗試太多次，請 N 秒後再試」，登入畫面直接顯示這段訊息。依 IP 不依帳號：依帳號的話，誰都能故意打錯別人的密碼把對方鎖住。在 Nginx 後面時來源 IP 取自 `X-Forwarded-For`，但只相信 `TRUSTED_PROXY_NETWORKS`（compose 預設 Docker 的私有網段 `172.16.0.0/12,192.168.0.0/16`）送來的標頭，而且只取 Nginx 附加的最後一個；使用者自己帶的 `X-Forwarded-For` 換不到新額度，不在信任網段的請求帶這個標頭直接忽略。所以 backend 的 8080 不開埠，只有 docker 內網的 Nginx 連得到。正式環境前面還有 Caddy，`deploy/compose.prod.yaml` 設 `TRUSTED_PROXY_HOPS=2` 多跳過 Caddy 那一層。計數放在行程的記憶體，限制見〈限制〉。
+- **登入限流**：不用登入的三個登入端點（`/auth/login`、`/auth/entra`、`/auth/entra/nonce`）依來源 IP 合計每分鐘 30 次（`LOGIN_RATE_LIMIT_PER_MINUTE`，固定視窗），超過回 429、帶 `Retry-After` 與「登入嘗試太多次，請 N 秒後再試」，登入畫面直接顯示這段訊息。依 IP 不依帳號：依帳號的話，誰都能故意打錯別人的密碼把對方鎖住。在 Nginx 後面時來源 IP 取自 `X-Forwarded-For`，但只相信 `TRUSTED_PROXY_NETWORKS`（compose 預設 Docker 的私有網段 `172.16.0.0/12,192.168.0.0/16`）送來的標頭，而且只取 Nginx 附加的最後一個；使用者自己帶的 `X-Forwarded-For` 換不到新額度，不在信任網段的請求帶這個標頭直接忽略。所以 backend 的 8080 不開埠，只有 docker 內網的 Nginx 連得到。正式環境前面還有 Caddy，`deploy/compose.prod.yaml` 設 `TRUSTED_PROXY_HOPS=2` 多跳過 Caddy 那一層。計數放在行程的記憶體，限制見〈限制〉。限流是最外層的 middleware，被擋下的請求不讀 body、不開資料庫連線。
+- **不用登入就能佔資料庫連線的地方都收掉**：需要登入的 API 先驗 token 簽章才開連線，帶假 token 來打不會碰資料庫；`/health` 每次會連資料庫，只給容器的 healthcheck 用，Nginx 對 `/api/health` 回 404。
 - 示範帳號的密碼是公開的，正式使用要換掉，或改用下面的 Microsoft 單一登入。
 
 ### 單一登入（選用）
@@ -454,7 +455,7 @@ cd backend
 uv sync
 uv run pytest                           # -m "not db" 跳過要資料庫的、-m "not model" 跳過要載入 bge-m3 的
 uv run python -m sop_rag.seed           # 資料庫沒有文件時匯入預設資料（SEED_DIRS）
-uv run uvicorn sop_rag.api.main:app --reload --port 8080
+uv run uvicorn sop_rag.api.main:app --reload --port 8080 --no-proxy-headers   # 來源 IP 由登入限流自己判斷，見〈登入與權限〉
 uv run python scripts/evaluate.py       # 評估檢索品質
 uv run python scripts/evaluate_agent.py # 評估助理模式的工具選擇（雲端模型需要 API 金鑰；--output 可另存一份）
 uv run python -m sop_rag.mcp_server     # MCP server（stdio）

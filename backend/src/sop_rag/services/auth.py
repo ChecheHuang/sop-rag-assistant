@@ -156,16 +156,26 @@ def login(
     return token, stored.user
 
 
-def authenticate(*, conn: psycopg.Connection, token: str, key: str) -> User:
+def token_subject(*, token: str, key: str) -> str:
+    """驗簽章與到期時間，回傳帳號；不碰資料庫，路由可以先驗這一步再拿連線。"""
     try:
         # 指定演算法：不指定的話，攻擊者可以把標頭改成 none 之類的演算法繞過簽章檢查
         claims = jwt.decode(token, key, algorithms=[ALGORITHM], options={"require": ["sub", "exp"]})
     except jwt.InvalidTokenError as error:
         raise InvalidTokenError from error
-    stored = users.find(conn=conn, username=claims["sub"])
+    return claims["sub"]
+
+
+def user_named(*, conn: psycopg.Connection, username: str) -> User:
+    """token 裡的帳號目前的身分與角色；帳號已經不存在就當成 token 無效。"""
+    stored = users.find(conn=conn, username=username)
     if stored is None:
         raise InvalidTokenError
     return stored.user
+
+
+def authenticate(*, conn: psycopg.Connection, token: str, key: str) -> User:
+    return user_named(conn=conn, username=token_subject(token=token, key=key))
 
 
 def verify_entra_id_token(*, token: str, entra_login: EntraLogin) -> dict[str, Any]:

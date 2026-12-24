@@ -1,5 +1,6 @@
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 
 from sop_rag.domain.login_rate_limit import Window, admit, is_expired
@@ -14,8 +15,12 @@ class LoginRateLimiter:
     """每個來源位址目前的視窗，整個行程共用一個。
 
     同步路由跑在執行緒池，同一時間可能有好幾個請求來讀改寫同一個位址，所以整段上鎖。
-    dict 依「視窗開始的時間」排序（新開的視窗一律移到最後），過期的一定在最前面：
+    OrderedDict 依「視窗開始的時間」排序（新開的視窗一律移到最後），過期的一定在最前面：
     每次只要從前面丟到第一個沒過期的為止，不必整張表掃一遍。
+
+    不用一般的 dict：從 dict 頭上刪資料，CPython 只把那一格標成空位，下一次 next(iter(d))
+    要從頭跳過所有空位，連續刪 n 筆變成 O(n²)（10 萬筆實測十幾秒，而且全程拿著鎖）。
+    OrderedDict 的 popitem(last=False) 與 move_to_end 都是 O(1)。
     """
 
     def __init__(
@@ -30,7 +35,7 @@ class LoginRateLimiter:
         self._period = period
         self._max_tracked = max_tracked
         self._clock = clock
-        self._windows: dict[str, Window] = {}
+        self._windows: OrderedDict[str, Window] = OrderedDict()
         self._lock = threading.Lock()
 
     def admit(self, address: str) -> int | None:
@@ -40,11 +45,11 @@ class LoginRateLimiter:
             self._forget_expired(now)
             current = self._windows.get(address)
             admission = admit(window=current, now=now, limit=self._limit, period=self._period)
-            if current is None or admission.window.started_at != current.started_at:
-                self._windows.pop(address, None)
-                if len(self._windows) >= self._max_tracked:
-                    del self._windows[next(iter(self._windows))]
             self._windows[address] = admission.window
+            if current is None or admission.window.started_at != current.started_at:
+                self._windows.move_to_end(address)
+            if len(self._windows) > self._max_tracked:
+                self._windows.popitem(last=False)
             return admission.retry_after
 
     def tracked_count(self) -> int:
@@ -53,7 +58,7 @@ class LoginRateLimiter:
 
     def _forget_expired(self, now: float) -> None:
         while self._windows:
-            oldest = next(iter(self._windows))
-            if not is_expired(window=self._windows[oldest], now=now, period=self._period):
+            oldest, window = next(iter(self._windows.items()))
+            if not is_expired(window=window, now=now, period=self._period):
                 return
-            del self._windows[oldest]
+            self._windows.popitem(last=False)

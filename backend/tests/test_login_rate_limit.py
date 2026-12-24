@@ -1,10 +1,13 @@
 import threading
+import time
+from datetime import UTC, datetime, timedelta
 from ipaddress import ip_network
 
 import pytest
 from fastapi.testclient import TestClient
 
-from sop_rag.api.main import app, get_entra_login, get_login_limiter
+from sop_rag.api import main
+from sop_rag.api.main import app, get_conn, get_entra_login
 from sop_rag.config import get_settings
 from sop_rag.domain.login_rate_limit import (
     InvalidNetworkError,
@@ -13,6 +16,7 @@ from sop_rag.domain.login_rate_limit import (
     client_address,
     parse_networks,
 )
+from sop_rag.services import auth
 from sop_rag.services.login_rate_limit import LoginRateLimiter
 
 DOCKER = parse_networks("172.16.0.0/12,192.168.0.0/16")
@@ -90,6 +94,15 @@ def test_two_hops_skip_the_outer_proxy_only_when_it_is_trusted():
     assert address_of(peer=NGINX, forwarded_for="203.0.113.7", hops=2) == "203.0.113.7"
 
 
+def test_two_hops_trust_a_forged_address_when_the_user_is_inside_the_trusted_networks():
+    """已知風險（寫在 docs/design.md）：hops=2 時，繞過 Caddy、直接從主機連 Nginx 的人
+    （Nginx 看到的是 Docker 閘道 172.x.0.1，在信任網段裡）可以偽造來源 IP。
+    所以 hops=2 只用在前端只綁本機、前面一定有 Caddy 的正式環境；開發環境維持 1。"""
+    forged = "198.51.100.99, 172.19.0.1"
+    assert address_of(peer=NGINX, forwarded_for=forged, hops=2) == "198.51.100.99"
+    assert address_of(peer=NGINX, forwarded_for=forged, hops=1) == "172.19.0.1"
+
+
 def test_malformed_or_differently_written_addresses():
     assert address_of(peer=NGINX, forwarded_for="1.1.1.1, not-an-ip") == NGINX
     assert address_of(peer=NGINX, forwarded_for="203.0.113.7:4321") == NGINX
@@ -138,6 +151,22 @@ def test_limiter_forgets_expired_addresses_and_caps_how_many_it_remembers():
     assert limiter.tracked_count() == 1
 
 
+def test_forgetting_many_expired_addresses_is_fast():
+    # 從一般 dict 的頭上連續刪資料是 O(n²)（10 萬筆要好幾秒，而且全程拿著鎖）；OrderedDict 是 O(n)
+    clock = FakeClock()
+    limiter = LoginRateLimiter(limit=30, clock=clock)
+    for i in range(100_000):
+        limiter.admit(f"10.0.{i // 256}.{i % 256}")
+    clock.now += 61
+
+    started = time.perf_counter()
+    limiter.admit("203.0.113.7")
+    elapsed = time.perf_counter() - started
+
+    assert limiter.tracked_count() == 1
+    assert elapsed < 0.5
+
+
 def test_limiter_is_thread_safe():
     limiter = LoginRateLimiter(limit=30)
     results: list[int | None] = []
@@ -163,14 +192,15 @@ LIMIT = 30
 
 
 @pytest.fixture
-def clock():
+def clock(monkeypatch):
     """換成可以撥快的時鐘；Microsoft 登入維持未啟用。
 
     nonce 回 404，但一樣算次數，不用資料庫。
     """
     fake = FakeClock()
     limiter = LoginRateLimiter(limit=LIMIT, clock=fake)
-    app.dependency_overrides[get_login_limiter] = lambda: limiter
+    # 限流是最外層的 middleware，不走依賴注入；它每次請求都向 main.get_login_limiter 拿計數器
+    monkeypatch.setattr(main, "get_login_limiter", lambda: limiter)
     app.dependency_overrides[get_entra_login] = lambda: None
     yield fake
     app.dependency_overrides.clear()
@@ -267,3 +297,55 @@ def test_login_endpoints_share_one_allowance_and_wrong_passwords_count(clock):
         "/auth/login", json={"username": "staff", "password": "demo-staff"}
     )
     assert other.status_code == 200
+
+
+def no_database():
+    raise AssertionError("不該開資料庫連線")
+    yield  # pragma: no cover
+
+
+def test_blocked_requests_never_reach_the_route(clock):
+    """被擋下的請求不開資料庫連線，也不解析 body：格式錯的 JSON 一樣是 429，不是 422。"""
+    app.dependency_overrides[get_conn] = no_database
+    client = client_from("203.0.113.7")
+    use_up(client)
+
+    responses = [
+        client.post("/auth/login", json={"username": "staff", "password": "demo-staff"}),
+        client.post("/auth/entra", json={"id_token": "假的"}),
+        client.post(
+            "/auth/login", content=b"{not json", headers={"Content-Type": "application/json"}
+        ),
+        client.post("/auth/login", json={"沒有": "帳號欄位"}),
+    ]
+
+    assert [response.status_code for response in responses] == [429, 429, 429, 429]
+
+
+def test_other_paths_are_not_limited(clock):
+    client = client_from("203.0.113.7")
+    use_up(client)
+
+    assert client.get("/auth/config").status_code == 200
+
+
+def test_invalid_tokens_are_rejected_before_opening_a_database_connection(admin):
+    app.dependency_overrides[get_conn] = no_database
+    try:
+        client = TestClient(app)
+        # 別人用自己的金鑰簽的 token：格式完全正確，只有簽章對不上
+        forged = auth.issue_token(
+            user=admin,
+            key="攻擊者自己的金鑰-" + "x" * 32,
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+        )
+        responses = [
+            client.get("/auth/me", headers={"Authorization": f"Bearer {forged}"}),
+            client.get("/documents", headers={"Authorization": f"Bearer {forged}"}),
+            client.get("/ask-logs/summary", headers={"Authorization": "Bearer not.a.token"}),
+            client.get("/auth/me"),
+        ]
+    finally:
+        app.dependency_overrides.clear()
+
+    assert [response.status_code for response in responses] == [401, 401, 401, 401]

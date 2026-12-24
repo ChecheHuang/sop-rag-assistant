@@ -23,7 +23,7 @@ cd backend
 uv sync                                 # 安裝相依套件（Python 3.12 由 uv 自動下載）
 uv run pytest                           # 全部測試；-m "not db" 跳過要資料庫的、-m "not model" 跳過要載入 bge-m3 的
 uv run ruff format . && uv run ruff check .
-uv run uvicorn sop_rag.api.main:app --reload --port 8080   # 這台 Windows 的 8000 埠被系統保留，改用 8080
+uv run uvicorn sop_rag.api.main:app --reload --port 8080 --no-proxy-headers   # 這台 Windows 的 8000 埠被系統保留，改用 8080；--no-proxy-headers 見下方「登入限流」
 uv run python scripts/make_samples.py   # 重新產生 samples/ 的虛構 PDF／Word／Excel（Markdown 是手寫的）
 uv run python scripts/evaluate.py       # 評估檢索（純向量／混合／重排序、切塊大小），寫入 eval/results.md；CPU 上約 40 分鐘
 uv run python scripts/evaluate.py --llm # 改用 LLM 實際回答每一題，寫入 eval/llm_results.md；需要 API 金鑰
@@ -48,6 +48,7 @@ npm run build && npm run lint
 - 權限：角色與權限的對照表在 `domain/auth.py`，新增權限改這張表，不要在路由或工具裡寫 `if role == ...`。文件的可見範圍一律在 SQL 過濾（`adapters/chunk_search.py` 的 `VISIBLE`），新增任何會讀切塊的查詢都要帶上。
 - AOI 報表：對方系統只透過 HTTP API 讀（`adapters/aoi.py`）；沒設 `AOI_BASE_URL` 時工具、提示、MCP 都不能出現報表相關內容。測試與評估一律用假的 `AoiReports`，不連真的系統。
 - 問答紀錄：`/ask` 與 `/agent` 的事件定義在 `domain/events.py`，紀錄由事件算出（`domain/ask_log.py`），不要在回答流程裡另外計時或寫紀錄。新增 LLM adapter 時要在最後送出 `TokenUsage`（或放進 `ModelTurn.usage`），拿不到的欄位給 `None`，不要估算。
+- 登入限流：來源 IP 只由 `domain/login_rate_limit.py` 的 `client_address` 判斷，uvicorn 一律加 `--no-proxy-headers`（不然它預設會相信 127.0.0.1 送來的 `X-Forwarded-For`，Vite 開發代理會原樣轉送使用者帶的標頭）。需要登入的路由拿連線用 `UserConn`（先驗 token 簽章才開連線），不要直接用 `Conn`。
 - 示範帳號 `staff`／`engineer`／`admin`，密碼是 `demo-` 加帳號；測試用 `tests/conftest.py` 的 `headers_for` 取得登入標頭。
 - 前端：不能用 React 狀態的純邏輯放 `frontend/src/lib/`（附 vitest 測試）；呼叫後端集中在 `src/api.ts`。
 - 兩個以上參數一律用具名參數（Python 用 keyword-only，`def f(*, a, b)`）。

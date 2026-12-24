@@ -151,15 +151,22 @@
 - **擋什麼**：暴力猜密碼；拿大量假 token 灌 `/auth/entra`（每次都要驗 RS256 簽章、可能去抓 JWKS）；狂要 nonce。三個合計：一次 Microsoft 登入用掉 2 次（nonce＋換 token）。
 - **依 IP 不依帳號**：依帳號鎖定的話，任何人知道帳號名稱（示範帳號是公開的）就能故意打錯密碼，把那個人鎖在外面。依 IP 只會擋到攻擊者自己（和跟他共用 IP 的人）。代價是公司對外只有一個 NAT IP 時大家共用 30 次，交班時段要夠大家登入，所以不設得太小；也擋不住用很多 IP 慢慢猜同一個帳號，那要靠強密碼或單一登入。
 - **固定視窗**：每個 IP 第一次請求開一段 60 秒，視窗內最多 30 次，過了整段重算。比滑動視窗簡單，代價是視窗交界前後最多能連打 60 次。被擋下的請求不再加次數。規則是 `domain/login_rate_limit.py` 的純函式 `admit(window, now, limit, period)`；時間與每個 IP 的視窗放在 `services/login_rate_limit.py` 的 `LoginRateLimiter`，時鐘可以換，測試不用真的等一分鐘。
-- **記憶體不會無限長**：dict 依視窗開始的時間排序（新開視窗一律移到最後），每次請求從最前面丟掉過期的，到第一個沒過期的就停；最多記 10 萬個位址，滿了丟最舊的（那個位址等於提早重算）。同步路由跑在執行緒池，讀改寫整段上鎖。
-- **限流放在依賴的最前面**：用路由的 `dependencies`，被擋下的請求不會開資料庫連線、不會驗 token。
+- **記憶體不會無限長**：`OrderedDict` 依視窗開始的時間排序（新開視窗用 `move_to_end` 移到最後），每次請求從最前面 `popitem(last=False)` 丟掉過期的，到第一個沒過期的就停，每個位址只會被丟一次；最多記 10 萬個位址，滿了丟最舊的（那個位址等於提早重算）。讀改寫整段上鎖。
+  - 不用一般的 `dict`：從 dict 頭上刪資料，CPython 只把那一格標成空位，下一次 `next(iter(d))` 要從頭跳過所有空位，連續刪 n 筆是 O(n²)。10 萬個過期位址一次清掉，一般 dict 實測 4.7～18 秒（而且全程拿著鎖），`OrderedDict` 約 0.06 秒；有測試把關（10 萬筆要在 0.5 秒內）。
+- **限流是最外層的 ASGI middleware**（`api/main.py` 的 `LoginRateLimit`，只看這三個路徑）：FastAPI 在跑路由的依賴之前就讀完並解析 JSON body，放在依賴裡的話，被擋下的來源送格式錯的 body 會拿到 422 而不是 429，每次也都付了解析的成本。放在 middleware，被擋下的請求不讀 body、不開資料庫連線、不驗 token。計數器的鎖只保護 O(1) 的讀改寫，在事件迴圈裡直接呼叫，不另外丟到執行緒池。
 - **來源 IP 怎麼取**：後端在 Nginx 後面，連線的對方永遠是 Nginx，要從 `X-Forwarded-For` 取。規則（`client_address`）：
   - 連線的對方在 `TRUSTED_PROXY_NETWORKS`（compose 預設 Docker 的私有網段 `172.16.0.0/12,192.168.0.0/16`）裡才看這個標頭，不在就忽略。設定空的＝不相信任何代理。
   - 只取最右邊一個：Nginx 用 `$proxy_add_x_forwarded_for` 把它看到的來源接在最後，使用者自己帶的都在左邊，偽造幾個都換不到新額度。`nginx.conf` 一定要設這一行，不設的話 Nginx 會把使用者帶的標頭原封不動轉過來。
   - 正式環境 Nginx 前面還有 Caddy：Caddy 會換掉使用者帶的 `X-Forwarded-For`、只放它看到的來源，Nginx 再接上 Caddy 的位址，所以最右邊是 Caddy。`TRUSTED_PROXY_HOPS=2`（`deploy/compose.prod.yaml`）往左多取一個，而且每多取一個，目前這個位址也要在信任網段裡；不設的話全站都算成 Caddy 一個 IP，誰連打 30 次就能讓所有人一分鐘登不進來。代價是繞過 Caddy、直接在主機上連 `127.0.0.1:3000` 的人可以偽造來源 IP；正式環境的前端只綁本機，能這樣做的人已經在主機上了。
-  - 不用 uvicorn 的 `--proxy-headers --forwarded-allow-ips`：它從右往左跳過**所有**信任網段裡的位址，取第一個不信任的。使用者本身就在信任網段時（Docker Desktop 從本機連進來，Nginx 看到的是 Docker 閘道 `172.x.0.1`），它會一路跳過去、採信使用者自己偽造的那一個。所以 entrypoint 加 `--no-proxy-headers`，`request.client` 保持是 Nginx，標頭由限流自己判斷。
+  - 不用 uvicorn 的 `--forwarded-allow-ips` 來取來源 IP：設成 Docker 網段後，它從右往左跳過**所有**信任網段裡的位址、取第一個不信任的。使用者本身就在信任網段時（Docker Desktop 從本機連進來，Nginx 看到的是 Docker 閘道 `172.x.0.1`），它會一路跳過去、採信使用者自己偽造的那一個。uvicorn 預設只相信 127.0.0.1，Docker 裡的 Nginx 不是 127.0.0.1，本來就不會被採信；entrypoint 再加 `--no-proxy-headers` 是保險，讓 `request.client` 一定是連線的對方，不會因為有人設了 `FORWARDED_ALLOW_IPS` 就改變。
+  - 本機開發（Vite 代理 → `127.0.0.1:8080`）也要加 `--no-proxy-headers`：Vite 代理會原樣轉送使用者帶的 `X-Forwarded-For`，而 uvicorn 預設相信 127.0.0.1，不關掉的話本機開發時可以偽造來源 IP。
   - 信任的是整個私有網段：能直接連到 backend、又在這些網段裡的容器可以偽造來源 IP，所以 backend 的 8080 不開埠（compose 沒有 `ports`），只有同一個 docker 網路上的容器連得到。
 - **不記密碼或 token**：限流只看來源 IP；uvicorn 的存取紀錄只有路徑與狀態碼。
+
+其他不用登入就能讓後端開資料庫連線的地方：
+
+- **需要登入的路由先驗簽章再拿連線**：`verified_username` 只驗 JWT 的簽章與到期時間；需要登入的路由拿連線一律用 `UserConn`（`get_user_conn` 依賴 `verified_username` 再依賴 `get_conn`）。FastAPI 依宣告順序解析依賴、同一個請求裡 `get_conn` 只建一次，所以不論路由參數怎麼排，帶假 token 打 `/auth/me` 或任何 API 都在開連線之前就 401。簽章過了才查資料庫拿目前的角色。
+- **`/health` 不對外**：它每次開一條連線確認資料庫，給 compose 的 healthcheck 用（容器裡直接連 `127.0.0.1:8080`）。Nginx 對 `/api/health` 回 404，外面打不到；保留資料庫檢查，healthcheck 才能反映資料庫連不上。
 - **限制**：計數在行程的記憶體，只適用單一行程。重啟就清空；多個行程或多台機器各算各的，實際上限是 30 × 實例數，要共用計數得改用 Redis 之類的共用儲存，或在最前面的反向代理統一限流（Nginx 的 `limit_req`、Caddy 的 rate limit 模組）。IPv6 每個位址分開算，擁有一整段位址（常見是 /64）的攻擊者可以一直換；要防得把 IPv6 依前綴分桶。
 
 ### Microsoft 單一登入（Entra ID）
