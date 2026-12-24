@@ -38,6 +38,7 @@
 | 功能 | 說明 |
 |---|---|
 | 登入 | 三個示範帳號（一般同仁、設備工程師、文件管理員），密碼 scrypt 雜湊，JWT（HS256，8 小時） |
+| Microsoft 單一登入（選用） | 設了 `ENTRA_CLIENT_ID`／`ENTRA_TENANT_ID` 才啟用：前端用 MSAL 拿 ID token，`POST /auth/entra` 驗證後發本系統的 JWT；以 `tid`＋`oid` 對應帳號（第一次登入自動建立），角色依 Entra App Roles（預設一般同仁，多租用戶一律一般同仁） |
 | 權限 | 角色 → 權限是一張對照表（`domain/auth.py`）；文件的可見範圍在 SQL 過濾 |
 | 使用紀錄 | 每次問答（含失敗與中途斷線）記耗時、LLM 次數、工具成敗、token、改寫後的問題、忠實度檢查結果；管理員可看彙總與明細 |
 
@@ -88,21 +89,23 @@ sop-rag-assistant/
 │  │  │  ├─ faithfulness.py   忠實度檢查：切句、組檢查訊息、解析檢查結果
 │  │  │  ├─ events.py         回答過程的事件（SSE 與問答紀錄共用）
 │  │  │  ├─ ask_log.py        由事件算出問答紀錄、使用狀況彙總
-│  │  │  ├─ auth.py           角色與權限的對照表
+│  │  │  ├─ auth.py           角色與權限的對照表、Entra App Role → 角色的對照
+│  │  │  ├─ entra.py          Microsoft 登入：設定驗證、iss 與 token 類型的判斷、claims → 帳號與角色
 │  │  │  ├─ tools.py          助理工具的規格
 │  │  │  ├─ work_orders.py    維修單的驗證
 │  │  │  ├─ aoi_reports.py    AOI 報表的查詢條件與呈現
 │  │  │  ├─ evaluation.py     Recall@k、MRR、忠實度評分、竄改測試
 │  │  │  └─ agent_evaluation.py  助理評估的判分
 │  │  ├─ parsers/             檔案 → 段落＋來源位置
-│  │  ├─ adapters/            外部 I/O：資料庫、bge-m3、重排序、Claude／Gemini／Ollama、AOI 報表 API
+│  │  ├─ adapters/            外部 I/O：資料庫、bge-m3、重排序、Claude／Gemini／Ollama、AOI 報表 API、Microsoft 的 JWKS
 │  │  ├─ services/            流程編排：匯入、檢索、回答（改寫、檢查）、助理迴圈、工具、問答紀錄
 │  │  ├─ api/                 FastAPI 路由
 │  │  ├─ mcp_server.py        以 MCP 開放同一組工具
 │  │  └─ seed.py              匯入預設資料
 │  ├─ scripts/                make_samples.py、evaluate.py、evaluate_agent.py、fixed_aoi_reports.py
 │  └─ tests/                  以 domain/ 與 parsers/ 的純函式為主；API 與資料庫整合測試用假的向量化與 LLM
-├─ frontend/                  React＋Vite；src/lib/ 放純邏輯（附 vitest），src/api.ts 集中呼叫後端
+├─ frontend/                  React＋Vite；src/lib/ 放純邏輯（附 vitest），src/api.ts 集中呼叫後端，
+│                             src/entra.ts 是 Microsoft 登入（MSAL），redirect.html 是登入視窗的回呼頁
 ├─ db/init.sql                資料表、索引、示範帳號與虛構的機台、維修單
 ├─ eval/                      評估題庫與結果
 ├─ samples/                   虛構的工廠 SOP
@@ -113,7 +116,7 @@ sop-rag-assistant/
 
 ### 資料表
 
-- `users`：帳號、顯示名稱、角色（`staff`／`engineer`／`admin`）、密碼雜湊
+- `users`：帳號、顯示名稱、角色（`staff`／`engineer`／`admin`）、密碼雜湊（Microsoft 登入的帳號沒有）、`auth_provider`（`password`／`entra`）、`external_tenant`／`external_subject`（Entra 的 `tid`／`oid`，同一組只對到一個帳號）
 - `documents`：檔名（唯一）、格式、上傳時間、切塊數、`allowed_roles`（限定可看的角色，NULL 代表所有登入者）
 - `chunks`：document_id、序號、內容、來源位置（`jsonb`）、向量 `vector(1024)`；向量欄位建 HNSW 索引、內容欄位建 `pg_trgm` GIN 索引
 - `ask_logs`：每次問答一筆：時間、帳號與當時的角色、模式、供應商與模型、問題、結果、錯誤、耗時、到第一段文字的時間、LLM 次數、工具（`jsonb`）、token、`rewritten_question`（追問改寫後的問題）、`faithfulness`（`jsonb`，忠實度檢查的句數、沒依據的句數、耗時與 token）

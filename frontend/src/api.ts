@@ -2,6 +2,7 @@ import { parseSseBuffer, toAnswerEvent } from './lib/sse'
 import type {
   AnswerEvent,
   AskLogPage,
+  AuthConfig,
   DocumentInfo,
   HistoryTurn,
   Mode,
@@ -59,6 +60,15 @@ export const login = async ({ username, password }: { username: string; password
   sessionStorage.setItem(TOKEN_KEY, token)
   return user
 }
+
+/** 換到本系統的 token 後，之後的請求跟帳密登入完全一樣 */
+export const loginWithMicrosoft = async (idToken: string): Promise<User> => {
+  const { token, user } = await (await postJson('/auth/entra', { id_token: idToken })).json()
+  sessionStorage.setItem(TOKEN_KEY, token)
+  return user
+}
+
+export const authConfig = async (): Promise<AuthConfig> => (await request('/auth/config')).json()
 
 export const currentUser = async (): Promise<User> => (await request('/auth/me')).json()
 

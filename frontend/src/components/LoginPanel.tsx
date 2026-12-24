@@ -1,4 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { authConfig } from '../api'
+import { signInErrorMessage } from '../lib/entra'
+import type { EntraSettings } from '../types'
 
 // 公開的示範帳號（db/init.sql 建立），讓人不必打字就能比較三種角色看到的差別
 const DEMO_ACCOUNTS = [
@@ -24,28 +27,56 @@ const DEMO_ACCOUNTS = [
 
 type Credentials = { username: string; password: string }
 
-type Props = { onLogin: (credentials: Credentials) => Promise<void> }
+type MicrosoftClient = { clientId: string; authority: string }
 
-export function LoginPanel({ onLogin }: Props) {
+type Props = {
+  onLogin: (credentials: Credentials) => Promise<void>
+  onMicrosoftLogin: (client: MicrosoftClient) => Promise<void>
+}
+
+export function LoginPanel({ onLogin, onMicrosoftLogin }: Props) {
   const [credentials, setCredentials] = useState<Credentials>({
     username: '',
     password: '',
   })
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [entra, setEntra] = useState<EntraSettings | null>(null)
 
-  const submit = async (submitted: Credentials) => {
-    // 連點或按了示範帳號又按登入時，只送一次
+  useEffect(() => {
+    let isCancelled = false
+    ;(async () => {
+      try {
+        const config = await authConfig()
+        if (!isCancelled) setEntra(config.entra)
+      } catch {
+        // Microsoft 登入是選用的：讀不到設定就只顯示帳密登入；後端連不上的話，按登入時會顯示實際的錯誤
+        if (!isCancelled) setEntra(null)
+      }
+    })()
+    return () => {
+      isCancelled = true
+    }
+  }, [])
+
+  // 連點、或一種登入還沒回來又按另一種時，只送一次
+  const attempt = async (signIn: () => Promise<void>, toMessage: (error: unknown) => string | null) => {
     if (isSubmitting) return
     setIsSubmitting(true)
     setError(null)
     try {
-      await onLogin(submitted)
+      await signIn()
     } catch (loginError) {
-      setError((loginError as Error).message)
+      setError(toMessage(loginError))
       setIsSubmitting(false)
     }
   }
+
+  const submit = (submitted: Credentials) =>
+    attempt(
+      () => onLogin(submitted),
+      (loginError) => (loginError as Error).message,
+    )
 
   return (
     <main className="login">
@@ -83,6 +114,22 @@ export function LoginPanel({ onLogin }: Props) {
         <button type="submit" disabled={isSubmitting}>
           {isSubmitting ? '登入中…' : '登入'}
         </button>
+
+        {entra?.enabled && (
+          <button
+            type="button"
+            className="microsoft-login"
+            disabled={isSubmitting}
+            onClick={() =>
+              attempt(
+                () => onMicrosoftLogin({ clientId: entra.client_id, authority: entra.authority }),
+                signInErrorMessage,
+              )
+            }
+          >
+            使用 Microsoft 帳號登入
+          </button>
+        )}
 
         <p className="demo-hint">或直接用示範帳號登入，比較不同角色看到的內容：</p>
         <div className="demo-accounts">

@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     # 簽登入 token 的金鑰；空的代表每次啟動隨機產生一把（重啟後要重新登入）
     auth_secret: str = ""
     auth_token_minutes: int = 8 * 60
+    # Microsoft Entra ID 單一登入；兩個都空的代表不啟用（登入畫面不出現按鈕，/auth/entra 回 404）
+    entra_client_id: str = ""
+    # 目錄（租用戶）識別碼（GUID）；organizations／common 是多租用戶，所有人都只會是一般同仁
+    entra_tenant_id: str = ""
+    # 額外的角色對照，例如「SOP.Reviewer=engineer,alice@contoso.com=admin」；
+    # 預設已有 SOP.Engineer=engineer、SOP.Admin=admin（domain/auth.py 的 ENTRA_APP_ROLES）
+    entra_role_map: str = ""
     # MCP server 沒有登入畫面，用這個帳號的身分與權限執行工具。
     # 預設是只能查公開文件的一般同仁；要讓對方的 agent 開單或讀限閱文件，明確改成 engineer
     mcp_username: str = "staff"

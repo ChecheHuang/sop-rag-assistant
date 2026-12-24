@@ -6,7 +6,7 @@
 
 import hashlib
 import hmac
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 STAFF = "staff"
@@ -30,6 +30,10 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     ADMIN: frozenset({CREATE_WORK_ORDERS, MANAGE_DOCUMENTS, VIEW_USAGE}),
 }
 
+# Microsoft 登入的角色對照：Entra 的 App Role 名稱（token 的 roles claim）→ 本系統的角色。
+# ENTRA_ROLE_MAP 可以再加上或覆寫（也能列 email），見 parse_role_map；沒對到的人一律是一般同仁
+ENTRA_APP_ROLES: dict[str, str] = {"SOP.Engineer": ENGINEER, "SOP.Admin": ADMIN}
+
 # scrypt 的成本參數（OWASP 建議的最低組合之一）；調高要連同資料庫裡的雜湊一起重算
 SCRYPT_N = 2**14
 SCRYPT_R = 8
@@ -39,6 +43,10 @@ HASH_BYTES = 32
 
 class InvalidAudienceError(ValueError):
     """文件的可見角色不合規則。"""
+
+
+class InvalidRoleMapError(ValueError):
+    """ENTRA_ROLE_MAP 的格式不對，或對到不存在的角色。"""
 
 
 @dataclass(frozen=True)
@@ -67,6 +75,49 @@ def document_audience(roles: Sequence[str] | None) -> tuple[str, ...] | None:
     if unknown:
         raise InvalidAudienceError(f"沒有這種角色：{'、'.join(unknown)}")
     return tuple(role for role in ROLE_LABELS if role in {*roles, ADMIN})
+
+
+def highest_role(roles: Sequence[str]) -> str | None:
+    """權限最大的角色；ROLE_LABELS 依權限由小到大排列。"""
+    ranked = [role for role in ROLE_LABELS if role in roles]
+    return ranked[-1] if ranked else None
+
+
+def parse_role_map(text: str) -> dict[str, str]:
+    """「SOP.Engineer=engineer, alice@contoso.com=admin」→ 對照表。
+
+    含 @ 的是 email，轉小寫比對；其餘是 App Role 名稱，大小寫照 Entra 的定義。
+    """
+    entries = [entry.strip() for entry in text.split(",") if entry.strip()]
+    pairs = [entry.partition("=") for entry in entries]
+    malformed = [key for key, sep, role in pairs if not sep or not key.strip() or not role.strip()]
+    if malformed:
+        raise InvalidRoleMapError(f"ENTRA_ROLE_MAP 要寫成「名稱=角色」：{'、'.join(malformed)}")
+    mapping = {_role_map_key(key): role.strip() for key, _, role in pairs}
+    unknown = sorted({role for role in mapping.values() if role not in ROLE_LABELS})
+    if unknown:
+        raise InvalidRoleMapError(f"ENTRA_ROLE_MAP 有不存在的角色：{'、'.join(unknown)}")
+    return mapping
+
+
+def _role_map_key(key: str) -> str:
+    key = key.strip()
+    return key.lower() if "@" in key else key
+
+
+def external_role(
+    *, app_roles: Sequence[str], email: str | None, role_map: Mapping[str, str]
+) -> str:
+    """外部登入者的角色：先看 App Role，沒有對到才看 email，都沒有就是一般同仁。
+
+    App Role 優先：它是在 Entra 指派的，離職、調職時管理員在那邊撤銷就生效；
+    email 只是沒設定 App Role 時的簡便做法。對到多個時取權限最大的。
+    """
+    by_app_role = highest_role([role_map[name] for name in app_roles if name in role_map])
+    if by_app_role:
+        return by_app_role
+    by_email = role_map.get(email.lower()) if email and "@" in email else None
+    return by_email or STAFF
 
 
 def hash_password(*, password: str, salt: bytes) -> str:

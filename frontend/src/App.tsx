@@ -8,6 +8,7 @@ import {
   hasToken,
   listDocuments,
   login,
+  loginWithMicrosoft,
   UNAUTHORIZED_EVENT,
   uploadDocument,
 } from './api'
@@ -15,6 +16,7 @@ import { ChatPanel } from './components/ChatPanel'
 import { DocumentPanel } from './components/DocumentPanel'
 import { LoginPanel } from './components/LoginPanel'
 import { SourcePanel } from './components/SourcePanel'
+import { signInWithMicrosoft } from './entra'
 import { UsagePanel } from './components/UsagePanel'
 import { historyFor } from './lib/conversation'
 import { applyEvent, failStream, finishStream, isCreatingOrder, setConfirmation } from './lib/turns'
@@ -146,7 +148,13 @@ export default function App() {
   }
 
   if (user === undefined) return <p className="loading">載入中…</p>
-  if (user === null) return <LoginPanel onLogin={async (credentials) => enter(await login(credentials))} />
+  if (user === null)
+    return (
+      <LoginPanel
+        onLogin={async (credentials) => enter(await login(credentials))}
+        onMicrosoftLogin={async (client) => enter(await loginWithMicrosoft(await signInWithMicrosoft(client)))}
+      />
+    )
 
   const isAsking = turns.some((turn) => turn.status === 'streaming')
 

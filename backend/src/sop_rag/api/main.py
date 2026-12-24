@@ -59,6 +59,7 @@ from sop_rag.services.agent import AgentChat, build_agent_chat, run_agent
 from sop_rag.services.answering import answer_question
 from sop_rag.services.aoi_reports import AoiReports, build_aoi_reports
 from sop_rag.services.ask_logging import AskLogSaver, build_ask_log_saver, with_ask_log
+from sop_rag.services.auth import EntraLogin, build_entra_login
 from sop_rag.services.generation import (
     Generator,
     build_checker,
@@ -159,6 +160,13 @@ def get_aoi_reports() -> AoiReports | None:
 Aoi = Annotated[AoiReports | None, Depends(get_aoi_reports)]
 
 
+def get_entra_login() -> EntraLogin | None:
+    return build_entra_login(get_settings())
+
+
+Entra = Annotated[EntraLogin | None, Depends(get_entra_login)]
+
+
 def get_agent_chat(user: CurrentUser, aoi: Aoi) -> AgentChat:
     return build_agent_chat(
         settings=get_settings(),
@@ -234,6 +242,57 @@ def login(body: LoginIn, conn: Conn) -> LoginOut:
     except auth.InvalidCredentialsError as error:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "帳號或密碼不正確") from error
     return LoginOut(token=token, user=UserOut.of(user))
+
+
+class EntraLoginIn(BaseModel):
+    # Entra 的 ID token 通常 1～2 KB；設上限避免拿超大的字串來耗 CPU
+    id_token: Annotated[str, StringConstraints(min_length=1, max_length=16_000)]
+
+
+@app.post("/auth/entra")
+def login_with_entra(body: EntraLoginIn, conn: Conn, entra: Entra) -> LoginOut:
+    """用 Microsoft 登入拿到的 ID token 換本系統的 token。"""
+    if entra is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "沒有啟用 Microsoft 登入")
+    settings = get_settings()
+    try:
+        token, user = auth.login_with_entra(
+            conn=conn,
+            id_token=body.id_token,
+            entra_login=entra,
+            key=auth.signing_key(settings.auth_secret),
+            valid_for=timedelta(minutes=settings.auth_token_minutes),
+        )
+    except auth.InvalidTokenError as error:
+        # 不說是哪一項沒過（簽章、aud、iss、過期…），免得幫人一項一項試
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Microsoft 登入驗證失敗") from error
+    except auth.IdentityProviderUnavailableError as error:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "暫時無法連線 Microsoft，請稍後再試"
+        ) from error
+    return LoginOut(token=token, user=UserOut.of(user))
+
+
+class EntraSettingsOut(BaseModel):
+    enabled: bool
+    client_id: str | None
+    authority: str | None
+
+
+class AuthConfigOut(BaseModel):
+    entra: EntraSettingsOut
+
+
+@app.get("/auth/config")
+def auth_config(entra: Entra) -> AuthConfigOut:
+    """登入畫面要的公開設定；前端從這裡讀，同一份 build 換環境不必重新打包。"""
+    if entra is None:
+        return AuthConfigOut(entra=EntraSettingsOut(enabled=False, client_id=None, authority=None))
+    return AuthConfigOut(
+        entra=EntraSettingsOut(
+            enabled=True, client_id=entra.config.client_id, authority=entra.config.authority
+        )
+    )
 
 
 @app.get("/auth/me")

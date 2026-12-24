@@ -36,6 +36,10 @@ services:
     environment:
       DATABASE_URL: postgresql://sop_rag:${POSTGRES_PASSWORD}@db:5432/sop_rag
       AUTH_SECRET: ${AUTH_SECRET:?請在 .env 設定 AUTH_SECRET（用 openssl rand -hex 32 產生）}
+      # Microsoft 單一登入（選用）；沒設就是空的，登入畫面只有帳密與示範帳號
+      ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID:-}
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}
+      ENTRA_ROLE_MAP: ${ENTRA_ROLE_MAP:-}
     restart: unless-stopped
     logging: *logging
     # 接上 edge 是為了用內網呼叫同一台機器上的 AOI 系統（AOI_BASE_URL=http://aoi-api:8080，寫在 backend/.env）；

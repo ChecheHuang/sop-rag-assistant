@@ -10,8 +10,24 @@ CREATE TABLE users (
     username      text PRIMARY KEY,
     display_name  text NOT NULL,
     role          text NOT NULL CHECK (role IN ('staff', 'engineer', 'admin')),
-    -- scrypt：「salt 的十六進位$雜湊的十六進位」，不存明碼
-    password_hash text NOT NULL
+    -- scrypt：「salt 的十六進位$雜湊的十六進位」，不存明碼；用 Microsoft 登入的帳號沒有密碼（NULL）
+    password_hash text,
+    -- 帳號從哪裡來：password 是帳密登入；entra 是 Microsoft Entra ID 單一登入第一次登入時自動建立
+    auth_provider text NOT NULL DEFAULT 'password' CHECK (auth_provider IN ('password', 'entra')),
+    -- 外部身分：Entra 的租用戶 ID（tid）與使用者物件 ID（oid）。不用 email 當身分，email 可以改、可以被回收給別人
+    external_tenant  text,
+    external_subject text,
+    -- 帳密帳號一定有密碼、沒有外部身分；外部帳號反過來，不能用帳密登入
+    CONSTRAINT users_identity_shape CHECK (
+        CASE auth_provider
+            WHEN 'password' THEN password_hash IS NOT NULL
+                AND external_tenant IS NULL AND external_subject IS NULL
+            ELSE password_hash IS NULL
+                AND external_tenant IS NOT NULL AND external_subject IS NOT NULL
+        END
+    ),
+    -- 同一個外部身分只對到一個帳號；第一次登入建帳號用 ON CONFLICT 靠它處理同時登入
+    CONSTRAINT users_external_identity UNIQUE (auth_provider, external_tenant, external_subject)
 );
 
 -- 密碼依序是 demo-staff、demo-engineer、demo-admin（公開的示範帳號；正式使用要換掉或改接公司的單一登入）

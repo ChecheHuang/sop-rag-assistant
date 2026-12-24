@@ -620,6 +620,19 @@ button.cite:hover,
   color: #fff;
 }
 
+.login .microsoft-login {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.login .microsoft-login:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
 .login button:disabled {
   opacity: 0.6;
   cursor: not-allowed;

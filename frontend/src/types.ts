@@ -135,3 +135,10 @@ export type UsageSummary = {
   tools: { name: string; calls: number; errors: number }[]
   daily: { day: string; count: number }[]
 }
+
+/** GET /auth/config：沒設定 Entra 時 enabled 是 false，登入畫面不顯示 Microsoft 登入 */
+export type EntraSettings =
+  | { enabled: true; client_id: string; authority: string }
+  | { enabled: false; client_id: null; authority: null }
+
+export type AuthConfig = { entra: EntraSettings }
