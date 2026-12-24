@@ -9,4 +9,7 @@ snapshot_download(get_settings().embedding_model)
 "
 # 資料庫還沒有文件時匯入預設資料（samples/ 與 library/，由 compose 掛進來）
 python -m sop_rag.seed
-exec uvicorn sop_rag.api.main:app --host 0.0.0.0 --port 8080
+# --no-proxy-headers：request.client 保持是連線的對方（Nginx）。X-Forwarded-For 由登入限流自己判斷
+# （domain/login_rate_limit.py）：uvicorn 從右往左跳過所有信任的位址，使用者本身在信任網段時
+# （例如 Docker Desktop 的閘道）會一路採信到他自己偽造的那個
+exec uvicorn sop_rag.api.main:app --host 0.0.0.0 --port 8080 --no-proxy-headers

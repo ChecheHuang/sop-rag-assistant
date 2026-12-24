@@ -39,6 +39,7 @@
 |---|---|
 | 登入 | 三個示範帳號（一般同仁、設備工程師、文件管理員），密碼 scrypt 雜湊，JWT（HS256，8 小時） |
 | Microsoft 單一登入（選用） | 設了 `ENTRA_CLIENT_ID`／`ENTRA_TENANT_ID` 才啟用，設定錯拒絕啟動：前端向後端拿一次性 nonce、用 MSAL 拿 ID token，`POST /auth/entra` 驗證（含 nonce 作廢）後發本系統的 JWT；以 `tid`＋`oid` 對應帳號（第一次登入自動建立），角色依 Entra App Roles 或 `oid:` 個別指定（不用 email），預設一般同仁；多租用戶要列允許的租用戶，且一律一般同仁；不收個人 Microsoft 帳號 |
+| 登入限流 | `POST /auth/login`、`POST /auth/entra`、`GET /auth/entra/nonce` 依來源 IP 合計每分鐘 30 次（`LOGIN_RATE_LIMIT_PER_MINUTE`，固定視窗，計數在記憶體），超過回 429、`Retry-After` 與中文訊息；在 Nginx 後面只相信 `TRUSTED_PROXY_NETWORKS` 送來的 `X-Forwarded-For`，只取代理附加的最後一個（前面多一層代理時 `TRUSTED_PROXY_HOPS=2`） |
 | 權限 | 角色 → 權限是一張對照表（`domain/auth.py`）；文件的可見範圍在 SQL 過濾 |
 | 使用紀錄 | 每次問答（含失敗與中途斷線）記耗時、LLM 次數、工具成敗、token、改寫後的問題、忠實度檢查結果；管理員可看彙總與明細 |
 
@@ -56,7 +57,7 @@
 - 雲端部署
 - OCR（掃描檔 PDF 不支援，README 註明）
 - 對話存在後端（多輪追問的歷史由前端每次帶來）
-- 限流（沒有每人或全站的請求上限）
+- 問答的限流（`/ask`、`/agent` 沒有每人或全站的請求上限；只有登入端點限流）
 
 ## 技術選型
 

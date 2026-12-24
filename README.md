@@ -182,6 +182,7 @@ MCP 沒有登入畫面，一律以 `MCP_USERNAME` 這個帳號的身分執行，
 - **文件權限寫在查詢條件裡**：`documents.allowed_roles` 記錄限定的角色，向量搜尋與關鍵字搜尋的 `WHERE` 都帶上角色。看不到的切塊不會被取出來，也就不可能進到 prompt。先搜出來再請模型「不要講」是擋不住的。
 - **登入**：密碼用 scrypt 雜湊；登入後拿到簽章過的 token（JWT，HS256，8 小時），放在瀏覽器的 sessionStorage。token 裡只放帳號，角色每次請求都查資料庫，改角色才會立刻生效。
 - **簽章金鑰**：設 `AUTH_SECRET`；沒設的話每次啟動隨機產生一把（重啟後要重新登入）。不放寫死的預設值，因為這是公開的 repo，寫死等於任何人都能自己簽一張管理員的 token。
+- **登入限流**：不用登入的三個登入端點（`/auth/login`、`/auth/entra`、`/auth/entra/nonce`）依來源 IP 合計每分鐘 30 次（`LOGIN_RATE_LIMIT_PER_MINUTE`，固定視窗），超過回 429、帶 `Retry-After` 與「登入嘗試太多次，請 N 秒後再試」，登入畫面直接顯示這段訊息。依 IP 不依帳號：依帳號的話，誰都能故意打錯別人的密碼把對方鎖住。在 Nginx 後面時來源 IP 取自 `X-Forwarded-For`，但只相信 `TRUSTED_PROXY_NETWORKS`（compose 預設 Docker 的私有網段 `172.16.0.0/12,192.168.0.0/16`）送來的標頭，而且只取 Nginx 附加的最後一個；使用者自己帶的 `X-Forwarded-For` 換不到新額度，不在信任網段的請求帶這個標頭直接忽略。所以 backend 的 8080 不開埠，只有 docker 內網的 Nginx 連得到。正式環境前面還有 Caddy，`deploy/compose.prod.yaml` 設 `TRUSTED_PROXY_HOPS=2` 多跳過 Caddy 那一層。計數放在行程的記憶體，限制見〈限制〉。
 - 示範帳號的密碼是公開的，正式使用要換掉，或改用下面的 Microsoft 單一登入。
 
 ### 單一登入（選用）
@@ -233,7 +234,7 @@ MCP 沒有登入畫面，一律以 `MCP_USERNAME` 這個帳號的身分執行，
 
 **多租用戶（`ENTRA_TENANT_ID=organizations`）＝對其他公司開放**：
 
-- 一定要在 `ENTRA_ALLOWED_TENANTS` 列出允許的租用戶，沒列就拒絕啟動。不設允許清單的話，任何人花幾分鐘自建一個租用戶就能登入，加上這個專案沒有限流，等於公開讓人用你的 LLM 額度。
+- 一定要在 `ENTRA_ALLOWED_TENANTS` 列出允許的租用戶，沒列就拒絕啟動。不設允許清單的話，任何人花幾分鐘自建一個租用戶就能登入；登入限流只限制登入的頻率，登入後的問答沒有限流，等於公開讓人用你的 LLM 額度。
 - 一律是一般同仁：App Role 是在使用者所屬的租用戶裡指派的，允許清單裡的別家公司也能把 `SOP.Admin` 指派給自己的人，所以不採信。
 - 不支援 `common`／`consumers` 與個人 Microsoft 帳號（outlook.com 等，租用戶 ID `9188040d-6c67-4c5b-b112-36a304b66dad`），任何設定下都拒收。
 
@@ -417,6 +418,7 @@ Gemini 19 題全過。修改檢索順序後重跑了兩次：第一次有一題�
 
 - 資料庫不開埠，密碼改從 `.env` 讀；前端只綁 `127.0.0.1:3000`，對外由反向代理經外部 docker 網路 `edge` 轉進來（網路上的別名是 `sop-web`）。
 - `AUTH_SECRET` 沒設就拒絕啟動：不固定金鑰的話，每次重啟所有人都會被登出。
+- 登入限流的來源 IP 多跳過一層代理（`TRUSTED_PROXY_HOPS=2`）：前面的 Caddy 會換掉使用者帶的 `X-Forwarded-For`、只留它看到的來源，Nginx 再接上 Caddy 自己的位址。只取最後一個的話，所有人都會算成 Caddy 一個 IP。
 - 自動重啟（`unless-stopped`）、記憶體上限（backend 6GB，bge-m3 約佔 2.5～3GB）、log 輪替、前端的 healthcheck。
 - 示範帳號照樣保留，訪客可以直接用登入畫面上的帳號試用。
 
@@ -440,7 +442,7 @@ Caddy 會自動申請 Let's Encrypt 憑證；SSE 的串流回應不需要額外�
 
 - **改密碼的時機**：`POSTGRES_PASSWORD` 只在資料庫 volume 第一次建立時生效，之後要改得先在資料庫裡 `ALTER USER`，再改 `.env`。
 - **接同一台機器上的 AOI 系統**：AOI 的 API 也接上 `edge` 網路時，在 `backend/.env` 設 `AOI_BASE_URL=http://<AOI API 在 edge 上的名稱>:8080`，報表查詢走 docker 內網，不經過公開網址。
-- **公開展示要注意費用**：這個專案沒有限流（見〈限制〉），任何人都能用示範帳號一直問。在 LLM 供應商那邊設好用量上限或預算告警。
+- **公開展示要注意費用**：只有登入端點有限流，問答（`/ask`、`/agent`）沒有（見〈限制〉），任何人都能用示範帳號一直問。在 LLM 供應商那邊設好用量上限或預算告警。
 - **更新**：`git pull` 後再跑一次上面的 `up -d --build --wait`。改了 `db/init.sql` 的話，要對既有的資料庫手動套用（見〈開發〉）。
 
 ## 開發
@@ -488,7 +490,7 @@ ALTER TABLE users
 
 | 端點 | 說明 |
 |---|---|
-| `POST /auth/login` | `{"username", "password"}` 換 token；其餘端點都要帶 `Authorization: Bearer <token>` |
+| `POST /auth/login` | `{"username", "password"}` 換 token；其餘端點都要帶 `Authorization: Bearer <token>`。跟 `/auth/entra`、`/auth/entra/nonce` 合計依來源 IP 每分鐘 30 次，超過回 429 與 `Retry-After` |
 | `GET /auth/config` | 登入畫面要的公開設定：`{"entra": {"enabled", "client_id", "authority"}}`，沒設定 Entra 時 `enabled` 是 `false`、其餘是 `null`。不用登入 |
 | `GET /auth/entra/nonce` | `{"nonce"}`：開 Microsoft 登入視窗前拿一次性的 nonce（10 分鐘內有效）。沒啟用 404。不用登入 |
 | `POST /auth/entra` | `{"id_token"}`：Microsoft 登入拿到的 ID token（要帶上面的 nonce）換本系統的 token，回應同 `/auth/login`。驗證失敗一律 401、沒啟用 404、連不上 Microsoft 取公鑰而且手上沒有可用的公鑰時 503 |
@@ -502,7 +504,7 @@ ALTER TABLE users
 | `GET /ask-logs` | 問答紀錄，新的在前；`page`、`page_size`（上限 100）。限文件管理員 |
 | `GET /ask-logs/summary` | 最近 `days` 天（預設 7，上限 90）的彙總。限文件管理員 |
 
-設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`／`ollama`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`RERANKER_MODEL`（重排序模型，預設不開）、`AUTH_SECRET`（簽登入 token 的金鑰）、`ENTRA_CLIENT_ID`／`ENTRA_TENANT_ID`／`ENTRA_ALLOWED_TENANTS`／`ENTRA_ROLE_MAP`（Microsoft 單一登入，都空的＝不啟用，見〈單一登入〉）、`MCP_USERNAME`（MCP server 的身分，預設 `staff`）、`AOI_BASE_URL`（AOI 系統的位址，預設空的＝沒接）、`AOI_USERNAME`／`AOI_PASSWORD`（AOI 的唯讀帳號，都空的＝不登入）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
+設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`／`ollama`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`RERANKER_MODEL`（重排序模型，預設不開）、`AUTH_SECRET`（簽登入 token 的金鑰）、`ENTRA_CLIENT_ID`／`ENTRA_TENANT_ID`／`ENTRA_ALLOWED_TENANTS`／`ENTRA_ROLE_MAP`（Microsoft 單一登入，都空的＝不啟用，見〈單一登入〉）、`MCP_USERNAME`（MCP server 的身分，預設 `staff`）、`LOGIN_RATE_LIMIT_PER_MINUTE`（登入端點每個 IP 每分鐘幾次，預設 30）、`TRUSTED_PROXY_NETWORKS`（相信哪些網段送來的 `X-Forwarded-For`，CIDR 逗號分隔；預設空的＝不相信，compose 設成 Docker 私有網段）、`TRUSTED_PROXY_HOPS`（前面有幾層代理，預設 1，正式環境的 compose 設 2）、`AOI_BASE_URL`（AOI 系統的位址，預設空的＝沒接）、`AOI_USERNAME`／`AOI_PASSWORD`（AOI 的唯讀帳號，都空的＝不登入）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
 
 ## 專案結構
 
@@ -534,10 +536,11 @@ library/          讀書筆記（用自己的話改寫的重點整理，不是�
 - 不支援掃描檔 PDF（沒有 OCR），上傳時會提示沒有可擷取的文字。
 - 多輪追問只帶最近 4 輪的問答文字，對話只存在瀏覽器的畫面上（重新整理就沒了），後端不存。助理模式不重放上一輪的工具結果；之前查到的維修單、準備過的草稿，追問時要模型重新查。
 - 追問要多一次 LLM 呼叫來改寫。改寫錯了，檢索就跟著錯；畫面上會顯示改寫結果，讓使用者看得出來，但系統本身不會發現。
-- 沒有限流：一題問答最多 3 次 LLM 呼叫（追問時改寫、回答、忠實度檢查），單輪 2 次，沒有每人或全站的請求上限；使用者在檢查進行中關掉頁面，那次檢查仍會在後端跑完。
+- 問答沒有限流：限流只在登入端點。一題問答最多 3 次 LLM 呼叫（追問時改寫、回答、忠實度檢查），單輪 2 次，`/ask`、`/agent` 沒有每人或全站的請求上限；使用者在檢查進行中關掉頁面，那次檢查仍會在後端跑完。
 - 忠實度檢查是另一次 LLM 判斷，跟回答用同一個模型，會誤判；它只標示、不阻止回答送出，標示也在回答串流完之後才出現。它檢查「句子跟它引用的片段對不對得上」，抓不到「引用的片段本身答非所問」。助理模式沒有檢查（回答還用到維修單、報表這些不是片段的工具結果）。
-- 帳密登入是示範等級：帳號寫在建表腳本裡、密碼公開，沒有註冊、改密碼、登入次數限制，也沒有登入與文件異動的稽核紀錄；正式使用要關掉示範帳號、改用 Microsoft 單一登入（目前沒有開關可以只留單一登入，要自己從資料庫刪掉示範帳號）。
+- 帳密登入是示範等級：帳號寫在建表腳本裡、密碼公開，沒有註冊、改密碼、帳號鎖定（只有依 IP 的登入限流），也沒有登入與文件異動的稽核紀錄；正式使用要關掉示範帳號、改用 Microsoft 單一登入（目前沒有開關可以只留單一登入，要自己從資料庫刪掉示範帳號）。
 - Microsoft 單一登入只對照假的 token 與假的 JWKS 測過，還沒有接過真的 Entra 租用戶。登出清掉本系統的 token 與 MSAL 的快取，但不會登出 Microsoft；在 Entra 停用帳號或撤銷角色，要等本系統的 token 過期（最長 8 小時）才生效。用過的 nonce 記在後端行程的記憶體裡，只適用單一行程（見 `docs/design.md`）。
+- 登入限流的計數在後端行程的記憶體：重啟就清空，多個行程或多台機器各算各的（實際上限是 30 × 實例數）。公司對外只有一個 NAT IP 時大家共用 30 次；IPv6 每個位址分開算，擁有一整段位址的攻擊者可以一直換。信任的是整個 Docker 私有網段，能直接連到 backend、又在這些網段裡的容器可以偽造來源 IP。
 - token 放在 sessionStorage，頁面若有 XSS 就拿得走；要更嚴謹應改用 HttpOnly cookie 並處理 CSRF。
 - 維修單是這個專案自己的示範資料表，沒有串接真實的工單系統。
 - 查 AOI 報表的用戶端只對照約定介面寫的假伺服器測過，還沒有跟真的 AOI 系統實際連過。

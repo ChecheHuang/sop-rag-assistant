@@ -28,6 +28,9 @@ services:
       SEED_DIRS: /seed/samples,/seed/library
       # 容器之間用服務名稱互連；只有 LLM_PROVIDER=ollama 時會用到
       OLLAMA_BASE_URL: http://ollama:11434
+      # 只相信 Docker 內網（Nginx 所在網段）送來的 X-Forwarded-For，登入限流才能依使用者的 IP 分開算。
+      # backend 不開埠，只有同一個 docker 網路上的容器連得到
+      TRUSTED_PROXY_NETWORKS: ${TRUSTED_PROXY_NETWORKS:-172.16.0.0/12,192.168.0.0/16}
     volumes:
       - hf-cache:/root/.cache/huggingface
       - ./samples:/seed/samples:ro

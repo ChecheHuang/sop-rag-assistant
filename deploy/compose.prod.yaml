@@ -5,6 +5,7 @@
 # - 資料庫不開埠，帳密改用 .env 的值；前端只綁本機，對外由另一個 compose 的反向代理（Caddy）經 edge 網路轉進來
 # - AUTH_SECRET 一定要設：沒設的話每次重啟都換金鑰，所有人被登出
 # - 自動重啟、記憶體上限、log 輪替
+# - 登入限流的來源 IP 多跳過一層代理（TRUSTED_PROXY_HOPS=2，前面有 Caddy）
 #
 # 需要的東西：
 # - repo 根目錄的 .env（compose 用來代入 ${...}），範本是 deploy/.env.example
@@ -41,6 +42,9 @@ services:
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}
       ENTRA_ALLOWED_TENANTS: ${ENTRA_ALLOWED_TENANTS:-}
       ENTRA_ROLE_MAP: ${ENTRA_ROLE_MAP:-}
+      # 前面還有一層反向代理（Caddy）：X-Forwarded-For 最後一個是 Caddy 的位址，往左再取一個才是使用者。
+      # 只設 1 的話所有人都算成 Caddy 一個 IP，誰連打 30 次錯密碼就能讓全站一分鐘登不進來
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-2}
     restart: unless-stopped
     logging: *logging
     # 接上 edge 是為了用內網呼叫同一台機器上的 AOI 系統（AOI_BASE_URL=http://aoi-api:8080，寫在 backend/.env）；

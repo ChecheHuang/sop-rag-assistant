@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from sop_rag.api.main import get_login_limiter
 from sop_rag.config import get_settings
 from sop_rag.domain.auth import ADMIN, ENGINEER, STAFF, User
 from sop_rag.services import auth
@@ -37,3 +38,11 @@ def headers_for():
         return {"Authorization": f"Bearer {token}"}
 
     return headers
+
+
+@pytest.fixture(autouse=True)
+def fresh_login_limiter():
+    """登入限流的計數是整個行程共用的；每個測試從零開始，前面的測試登入幾次都不影響後面。"""
+    get_login_limiter.cache_clear()
+    yield
+    get_login_limiter.cache_clear()

@@ -6,7 +6,17 @@ from functools import lru_cache
 from typing import Annotated
 
 import psycopg
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, StringConstraints
@@ -47,6 +57,7 @@ from sop_rag.domain.events import (
     FaithfulnessStarted,
     QuestionRewritten,
 )
+from sop_rag.domain.login_rate_limit import client_address
 from sop_rag.domain.prompting import Citation
 from sop_rag.domain.work_orders import (
     InvalidWorkOrderError,
@@ -74,6 +85,7 @@ from sop_rag.services.ingestion import (
     clean_filename,
     ingest_document,
 )
+from sop_rag.services.login_rate_limit import LoginRateLimiter
 from sop_rag.services.retrieval import Reranker, build_reranker
 from sop_rag.services.tools import available_specs, build_executor, draft_order
 from sop_rag.services.work_orders import WorkOrderRejectedError, open_work_order
@@ -84,6 +96,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # 單一登入的設定錯了（GUID 打錯、只填一半、ENTRA_ROLE_MAP 格式不對）就讓行程起不來；
     # 等到有人登入才發現，看起來會像是「Microsoft 登入不見了」
     get_entra_login()
+    get_login_limiter()
     yield
 
 
@@ -179,6 +192,41 @@ def get_entra_login() -> EntraLogin | None:
 Entra = Annotated[EntraLogin | None, Depends(get_entra_login)]
 
 
+@lru_cache
+def get_login_limiter() -> LoginRateLimiter:
+    # 整個行程共用一份計數；每個請求各建一個就等於沒有限流
+    return LoginRateLimiter(limit=get_settings().login_rate_limit_per_minute)
+
+
+def limit_login_attempts(
+    request: Request, limiter: Annotated[LoginRateLimiter, Depends(get_login_limiter)]
+) -> None:
+    """不用登入的登入端點依來源 IP 限流：擋暴力猜密碼，也擋拿大量假 token 來耗驗簽章的 CPU。
+
+    依 IP 不依帳號：依帳號的話，任何人都能故意打錯別人的密碼把對方鎖住。
+    """
+    settings = get_settings()
+    address = client_address(
+        # 拿不到連線對方的位址（例如走 unix socket）時全部算同一桶
+        peer=request.client.host if request.client else "unknown",
+        # 同一個標頭帶好幾行時接成一串，最後一個仍是最靠近我們的代理附加的
+        forwarded_for=",".join(request.headers.getlist("x-forwarded-for")),
+        trusted=settings.trusted_proxy_networks,
+        hops=settings.trusted_proxy_hops,
+    )
+    retry_after = limiter.admit(address)
+    if retry_after is not None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"登入嘗試太多次，請 {retry_after} 秒後再試",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+# 放在路由的 dependencies 最前面：被擋下的請求不會開資料庫連線、不會驗 token
+LOGIN_RATE_LIMITED = [Depends(limit_login_attempts)]
+
+
 def get_agent_chat(user: CurrentUser, aoi: Aoi) -> AgentChat:
     return build_agent_chat(
         settings=get_settings(),
@@ -240,7 +288,7 @@ class LoginOut(BaseModel):
     user: UserOut
 
 
-@app.post("/auth/login")
+@app.post("/auth/login", dependencies=LOGIN_RATE_LIMITED)
 def login(body: LoginIn, conn: Conn) -> LoginOut:
     settings = get_settings()
     try:
@@ -261,7 +309,7 @@ class EntraLoginIn(BaseModel):
     id_token: Annotated[str, StringConstraints(min_length=1, max_length=16_000)]
 
 
-@app.post("/auth/entra")
+@app.post("/auth/entra", dependencies=LOGIN_RATE_LIMITED)
 def login_with_entra(body: EntraLoginIn, conn: Conn, entra: Entra) -> LoginOut:
     """用 Microsoft 登入拿到的 ID token 換本系統的 token。"""
     if entra is None:
@@ -289,7 +337,7 @@ class EntraNonceOut(BaseModel):
     nonce: str
 
 
-@app.get("/auth/entra/nonce")
+@app.get("/auth/entra/nonce", dependencies=LOGIN_RATE_LIMITED)
 def entra_nonce(entra: Entra) -> EntraNonceOut:
     """開 Microsoft 登入視窗前先拿一個 nonce；一次性、10 分鐘內有效。"""
     if entra is None:

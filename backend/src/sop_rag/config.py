@@ -1,7 +1,11 @@
 from functools import lru_cache
-from typing import Literal
+from ipaddress import IPv4Network, IPv6Network
+from typing import Annotated, Literal
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from sop_rag.domain.login_rate_limit import parse_networks
 
 
 class Settings(BaseSettings):
@@ -51,6 +55,15 @@ class Settings(BaseSettings):
     # 預設是只能查公開文件的一般同仁；要讓對方的 agent 開單或讀限閱文件，明確改成 engineer
     mcp_username: str = "staff"
 
+    # 登入端點（/auth/login、/auth/entra、/auth/entra/nonce 合計）每個來源 IP 每分鐘最多幾次。
+    # 公司對外只有一個 NAT IP 時大家共用一桶，所以不設得太小
+    login_rate_limit_per_minute: Annotated[int, Field(gt=0)] = 30
+    # 只相信這些網段（反向代理所在的網路）送來的 X-Forwarded-For，CIDR 逗號分隔；
+    # 空的代表不信任任何代理，一律用連線的對方當來源 IP
+    trusted_proxy_networks: Annotated[tuple[IPv4Network | IPv6Network, ...], NoDecode] = ()
+    # 我們前面有幾層會附加 X-Forwarded-For 的代理：只有 Nginx 是 1；Nginx 前面還有 Caddy 是 2
+    trusted_proxy_hops: Annotated[int, Field(ge=1, le=5)] = 1
+
     # AOI 不良品追蹤系統的位址；空的代表沒有接，助理就沒有查報表的工具
     aoi_base_url: str = ""
     # 對方的唯讀帳號；兩個都空代表不登入直接呼叫
@@ -59,6 +72,11 @@ class Settings(BaseSettings):
 
     # 預設資料的資料夾，逗號分隔；空的代表不匯入
     seed_dirs: str = ""
+
+    @field_validator("trusted_proxy_networks", mode="before")
+    @classmethod
+    def _parse_networks(cls, value: object) -> object:
+        return parse_networks(value) if isinstance(value, str) else value
 
 
 @lru_cache
