@@ -9,6 +9,7 @@ import {
   listDocuments,
   login,
   loginWithMicrosoft,
+  entraNonce,
   UNAUTHORIZED_EVENT,
   uploadDocument,
 } from './api'
@@ -16,7 +17,7 @@ import { ChatPanel } from './components/ChatPanel'
 import { DocumentPanel } from './components/DocumentPanel'
 import { LoginPanel } from './components/LoginPanel'
 import { SourcePanel } from './components/SourcePanel'
-import { signInWithMicrosoft } from './entra'
+import { clearMicrosoftSession, signInWithMicrosoft } from './entra'
 import { UsagePanel } from './components/UsagePanel'
 import { historyFor } from './lib/conversation'
 import { applyEvent, failStream, finishStream, isCreatingOrder, setConfirmation } from './lib/turns'
@@ -152,7 +153,10 @@ export default function App() {
     return (
       <LoginPanel
         onLogin={async (credentials) => enter(await login(credentials))}
-        onMicrosoftLogin={async (client) => enter(await loginWithMicrosoft(await signInWithMicrosoft(client)))}
+        onMicrosoftLogin={async (client) => {
+          const idToken = await signInWithMicrosoft({ ...client, nonce: await entraNonce() })
+          enter(await loginWithMicrosoft(idToken))
+        }}
       />
     )
 
@@ -165,9 +169,10 @@ export default function App() {
         documents={documents}
         isUsageOpen={isUsageOpen}
         onToggleUsage={() => setIsUsageOpen((isOpen) => !isOpen)}
-        onLogout={() => {
+        onLogout={async () => {
           clearToken()
           enter(null)
+          await clearMicrosoftSession()
         }}
         onUpload={async (upload) => {
           await uploadDocument(upload)

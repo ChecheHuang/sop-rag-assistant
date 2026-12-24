@@ -39,9 +39,12 @@ class Settings(BaseSettings):
     auth_token_minutes: int = 8 * 60
     # Microsoft Entra ID 單一登入；兩個都空的代表不啟用（登入畫面不出現按鈕，/auth/entra 回 404）
     entra_client_id: str = ""
-    # 目錄（租用戶）識別碼（GUID）；organizations／common 是多租用戶，所有人都只會是一般同仁
+    # 目錄（租用戶）識別碼（GUID）；organizations 是多租用戶（所有人都只會是一般同仁）
     entra_tenant_id: str = ""
-    # 額外的角色對照，例如「SOP.Reviewer=engineer,alice@contoso.com=admin」；
+    # organizations 時允許登入的租用戶 ID，逗號分隔；不設就拒絕啟動
+    # （不設＝任何人自建一個租用戶就能登入）
+    entra_allowed_tenants: str = ""
+    # 額外的角色對照，例如「SOP.Reviewer=engineer,oid:<使用者物件 ID>=admin」；
     # 預設已有 SOP.Engineer=engineer、SOP.Admin=admin（domain/auth.py 的 ENTRA_APP_ROLES）
     entra_role_map: str = ""
     # MCP server 沒有登入畫面，用這個帳號的身分與權限執行工具。

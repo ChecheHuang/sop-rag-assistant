@@ -14,8 +14,8 @@ export const msalConfiguration = ({
   origin: string
 }) => ({
   auth: { clientId, authority, redirectUri: `${origin}${REDIRECT_PATH}` },
-  // 跟本系統的 token 一樣放 sessionStorage：關掉分頁就清掉
-  cache: { cacheLocation: 'sessionStorage' },
+  // 只放記憶體：ID token 拿到就換成本系統的 token，不必留在瀏覽器；重新整理或登出就沒了
+  cache: { cacheLocation: 'memoryStorage' },
 })
 
 const MSAL_ERROR_MESSAGES: Record<string, string | null> = {

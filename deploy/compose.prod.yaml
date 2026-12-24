@@ -39,6 +39,7 @@ services:
       # Microsoft 單一登入（選用）；沒設就是空的，登入畫面只有帳密與示範帳號
       ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID:-}
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}
+      ENTRA_ALLOWED_TENANTS: ${ENTRA_ALLOWED_TENANTS:-}
       ENTRA_ROLE_MAP: ${ENTRA_ROLE_MAP:-}
     restart: unless-stopped
     logging: *logging

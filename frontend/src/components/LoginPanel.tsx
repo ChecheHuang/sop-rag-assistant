@@ -42,6 +42,7 @@ export function LoginPanel({ onLogin, onMicrosoftLogin }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [entra, setEntra] = useState<EntraSettings | null>(null)
+  const [configError, setConfigError] = useState<string | null>(null)
 
   useEffect(() => {
     let isCancelled = false
@@ -49,9 +50,9 @@ export function LoginPanel({ onLogin, onMicrosoftLogin }: Props) {
       try {
         const config = await authConfig()
         if (!isCancelled) setEntra(config.entra)
-      } catch {
-        // Microsoft 登入是選用的：讀不到設定就只顯示帳密登入；後端連不上的話，按登入時會顯示實際的錯誤
-        if (!isCancelled) setEntra(null)
+      } catch (error) {
+        // 不默默藏起按鈕：讀不到設定時講出來，帳密與示範帳號照樣能用
+        if (!isCancelled) setConfigError(`無法讀取登入設定：${(error as Error).message}`)
       }
     })()
     return () => {
@@ -115,6 +116,7 @@ export function LoginPanel({ onLogin, onMicrosoftLogin }: Props) {
           {isSubmitting ? '登入中…' : '登入'}
         </button>
 
+        {configError && <p className="error">{configError}</p>}
         {entra?.enabled && (
           <button
             type="button"

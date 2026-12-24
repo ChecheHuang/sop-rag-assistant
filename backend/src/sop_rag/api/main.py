@@ -1,7 +1,8 @@
 import time
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack, closing
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import ExitStack, asynccontextmanager, closing
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from typing import Annotated
 
 import psycopg
@@ -77,7 +78,16 @@ from sop_rag.services.retrieval import Reranker, build_reranker
 from sop_rag.services.tools import available_specs, build_executor, draft_order
 from sop_rag.services.work_orders import WorkOrderRejectedError, open_work_order
 
-app = FastAPI(title="SOP 文件問答助理")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # 單一登入的設定錯了（GUID 打錯、只填一半、ENTRA_ROLE_MAP 格式不對）就讓行程起不來；
+    # 等到有人登入才發現，看起來會像是「Microsoft 登入不見了」
+    get_entra_login()
+    yield
+
+
+app = FastAPI(title="SOP 文件問答助理", lifespan=lifespan)
 # auto_error=False：沒帶 token 時由我們自己回 401 與中文訊息
 bearer = HTTPBearer(auto_error=False)
 
@@ -160,7 +170,9 @@ def get_aoi_reports() -> AoiReports | None:
 Aoi = Annotated[AoiReports | None, Depends(get_aoi_reports)]
 
 
+@lru_cache
 def get_entra_login() -> EntraLogin | None:
+    # 整個行程只建一次：用過的 nonce 記在裡面，每個請求各建一個就擋不住重放
     return build_entra_login(get_settings())
 
 
@@ -271,6 +283,18 @@ def login_with_entra(body: EntraLoginIn, conn: Conn, entra: Entra) -> LoginOut:
             status.HTTP_503_SERVICE_UNAVAILABLE, "暫時無法連線 Microsoft，請稍後再試"
         ) from error
     return LoginOut(token=token, user=UserOut.of(user))
+
+
+class EntraNonceOut(BaseModel):
+    nonce: str
+
+
+@app.get("/auth/entra/nonce")
+def entra_nonce(entra: Entra) -> EntraNonceOut:
+    """開 Microsoft 登入視窗前先拿一個 nonce；一次性、10 分鐘內有效。"""
+    if entra is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "沒有啟用 Microsoft 登入")
+    return EntraNonceOut(nonce=auth.issue_entra_nonce(entra))
 
 
 class EntraSettingsOut(BaseModel):

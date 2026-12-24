@@ -22,7 +22,7 @@
 - **串接另一套系統的報表（選用）**：接上「AOI 不良品追蹤系統」的 HTTP API 後，助理多兩個唯讀工具，可以查良率與缺陷分布，再接著查 SOP 說明怎麼處理。沒設定位址就完全不出現。
 - **開單要人按確認**：助理只準備草稿，使用者在畫面上按「確認開單」才會寫入資料庫。
 - **登入與角色權限**：三種角色（一般同仁、設備工程師、文件管理員）決定誰能開單、誰能上傳刪除文件；文件可以限定角色，檢索時在 SQL 就濾掉看不到的，不靠 prompt。
-- **Microsoft 單一登入（選用）**：設好 Entra ID 的應用程式後，登入畫面多一個「使用 Microsoft 帳號登入」；後端驗過 ID token 再發本系統的 token，角色依 Entra 的 App Roles 對應。沒設定就完全不出現，示範帳號照常可用。
+- **Microsoft 單一登入（選用）**：設好 Entra ID 的應用程式後，登入畫面多一個「使用 Microsoft 帳號登入」；後端驗過 ID token（含一次性 nonce）再發本系統的 token，角色依 Entra 的 App Roles 對應。沒設定就完全不出現，示範帳號照常可用。
 - **使用紀錄與監控**：每次問答（包含失敗與中途斷線）記一筆耗時、LLM 次數、工具成敗與 token 數；管理員可以看失敗率、p50／p95 與每一筆紀錄。
 - **MCP server**：同一組工具也以 MCP 開放，Claude Code、Claude Desktop 這類外部 agent 可以直接接上來用。
 
@@ -186,18 +186,19 @@ MCP 沒有登入畫面，一律以 `MCP_USERNAME` 這個帳號的身分執行，
 
 ### 單一登入（選用）
 
-接上 Microsoft Entra ID 後，登入畫面多一個「使用 Microsoft 帳號登入」按鈕，跟帳密登入、示範帳號並存。沒設定時按鈕不出現，`POST /auth/entra` 回 404。
+接上 Microsoft Entra ID 後，登入畫面多一個「使用 Microsoft 帳號登入」按鈕，跟帳密登入、示範帳號並存。沒設定時按鈕不出現，`/auth/entra` 與 `/auth/entra/nonce` 回 404。設定填錯（GUID 打錯、只填一半、`ENTRA_ROLE_MAP` 格式不對）時後端拒絕啟動，不會默默停用。
 
 ```
-瀏覽器 ──MSAL（授權碼＋PKCE，彈出視窗）──▶ Microsoft ──ID token──▶ 瀏覽器
-瀏覽器 ──POST /auth/entra {id_token}──▶ 後端：用 Microsoft 的公鑰（JWKS）驗簽章、iss、aud、exp、nbf
-       ──▶ 以 tid＋oid 找帳號（第一次登入自動建立）、依 App Role 決定角色 ──▶ 本系統的 JWT
+瀏覽器 ──GET /auth/entra/nonce──▶ 後端：發一次性、10 分鐘內有效、HMAC 簽過的 nonce
+瀏覽器 ──MSAL（授權碼＋PKCE，彈出視窗，帶 nonce）──▶ Microsoft ──ID token──▶ 瀏覽器
+瀏覽器 ──POST /auth/entra {id_token}──▶ 後端：用 Microsoft 的公鑰（JWKS）驗簽章、iss、aud、exp、nbf，
+       比對 nonce 並作廢 ──▶ 以 tid＋oid 找帳號（第一次登入自動建立）、依 App Role 決定角色 ──▶ 本系統的 JWT
 之後的請求跟帳密登入完全一樣
 ```
 
 **1. 在 Entra 註冊應用程式**（Azure 入口網站 → Microsoft Entra ID → 應用程式註冊 → 新增註冊）
 
-- 支援的帳戶類型：只收自己公司的帳號選「僅此組織目錄中的帳戶」（單一租用戶）。
+- 支援的帳戶類型選「僅此組織目錄中的帳戶」（單一租用戶）。
 - 平台選「單一頁面應用程式（SPA）」，重新導向 URI 填 `<網站網址>/redirect.html`：本機 Docker 是 `http://localhost:3000/redirect.html`，`npm run dev` 是 `http://localhost:5173/redirect.html`，正式環境是 `https://sop.example.com/redirect.html`。SPA 平台才會用授權碼＋PKCE，不要選「Web」，也不必建用戶端密碼。
 - 不必開「隱含授與」的任何選項，也不必加 API 權限（只用 `openid`、`profile`）。
 
@@ -215,8 +216,9 @@ MCP 沒有登入畫面，一律以 `MCP_USERNAME` 這個帳號的身分執行，
 | 變數 | 填什麼 |
 |---|---|
 | `ENTRA_CLIENT_ID` | 應用程式（用戶端）識別碼（GUID） |
-| `ENTRA_TENANT_ID` | 目錄（租用戶）識別碼（GUID，不收網域名稱）；`organizations`／`common` 是多租用戶 |
-| `ENTRA_ROLE_MAP` | 選填，額外的對照，例如 `SOP.Reviewer=engineer,alice@contoso.com=admin`（含 `@` 的是 email）。`SOP.Engineer`、`SOP.Admin` 預設就有 |
+| `ENTRA_TENANT_ID` | 目錄（租用戶）識別碼（GUID，不收網域名稱）。`organizations` 是多租用戶，見下方 |
+| `ENTRA_ALLOWED_TENANTS` | 只在 `organizations` 時用、而且必填：允許登入的租用戶 ID，逗號分隔 |
+| `ENTRA_ROLE_MAP` | 選填，額外的對照，例如 `SOP.Reviewer=engineer,oid:<使用者物件 ID>=admin`。`SOP.Engineer`、`SOP.Admin` 預設就有。不收 email（見下方） |
 
 改完重啟後端（`docker compose up -d backend`）。前端從 `GET /auth/config` 讀 client id 與 authority，同一份 build 不必重新打包。
 
@@ -224,10 +226,16 @@ MCP 沒有登入畫面，一律以 `MCP_USERNAME` 這個帳號的身分執行，
 
 角色怎麼決定：
 
-- **先看 App Role**（token 的 `roles`），對到多個取權限最大的；沒有對到才看 `ENTRA_ROLE_MAP` 裡的 email；都沒有就是一般同仁。對照表在 `domain/auth.py` 的 `ENTRA_APP_ROLES`。
+- **先看 App Role**（token 的 `roles`），對到多個取權限最大的；沒有對到才看 `ENTRA_ROLE_MAP` 裡個別指定的 `oid:`；都沒有就是一般同仁。對照表在 `domain/auth.py` 的 `ENTRA_APP_ROLES`。
+- **不用 email 或 UPN 對照角色**：它們可以被改（權限不高的管理員就能改別人的 UPN 或 mail）、離職後可能回收給別人，來賓帳號的 email 由對方的目錄決定；Microsoft 也明說不能拿 `email`、`preferred_username` 做授權。要指定個人就用 oid（Entra 使用者頁面上的「物件識別碼」），它不會變。
 - **每次登入都重算**：在 Entra 撤銷角色後，下次登入就降回來（已經發出的本系統 token 最長 8 小時內仍有效）。
-- **多租用戶（`organizations`／`common`）一律是一般同仁**：App Role 與 email 是在使用者所屬的租用戶裡設定的，別家公司的管理員也能把 `SOP.Admin` 指派給自己的人，所以不採信。
-- 帳號名稱是 `entra-<oid>`：oid 是使用者在租用戶裡不會變的 ID。email／UPN 可以改、也可能回收給新進同仁，不拿來當身分。用 Microsoft 建立的帳號沒有密碼，不能用帳密登入。
+- 帳號名稱是 `entra-<oid>`。用 Microsoft 建立的帳號沒有密碼，不能用帳密登入。顯示名稱會去掉控制字元與角括號、最多 50 字（它會進到助理的系統提示）。
+
+**多租用戶（`ENTRA_TENANT_ID=organizations`）＝對其他公司開放**：
+
+- 一定要在 `ENTRA_ALLOWED_TENANTS` 列出允許的租用戶，沒列就拒絕啟動。不設允許清單的話，任何人花幾分鐘自建一個租用戶就能登入，加上這個專案沒有限流，等於公開讓人用你的 LLM 額度。
+- 一律是一般同仁：App Role 是在使用者所屬的租用戶裡指派的，允許清單裡的別家公司也能把 `SOP.Admin` 指派給自己的人，所以不採信。
+- 不支援 `common`／`consumers` 與個人 Microsoft 帳號（outlook.com 等，租用戶 ID `9188040d-6c67-4c5b-b112-36a304b66dad`），任何設定下都拒收。
 
 ## 使用紀錄與監控
 
@@ -482,7 +490,8 @@ ALTER TABLE users
 |---|---|
 | `POST /auth/login` | `{"username", "password"}` 換 token；其餘端點都要帶 `Authorization: Bearer <token>` |
 | `GET /auth/config` | 登入畫面要的公開設定：`{"entra": {"enabled", "client_id", "authority"}}`，沒設定 Entra 時 `enabled` 是 `false`、其餘是 `null`。不用登入 |
-| `POST /auth/entra` | `{"id_token"}`：Microsoft 登入拿到的 ID token 換本系統的 token，回應同 `/auth/login`。驗證失敗一律 401、沒啟用 404、連不上 Microsoft 取公鑰 503 |
+| `GET /auth/entra/nonce` | `{"nonce"}`：開 Microsoft 登入視窗前拿一次性的 nonce（10 分鐘內有效）。沒啟用 404。不用登入 |
+| `POST /auth/entra` | `{"id_token"}`：Microsoft 登入拿到的 ID token（要帶上面的 nonce）換本系統的 token，回應同 `/auth/login`。驗證失敗一律 401、沒啟用 404、連不上 Microsoft 取公鑰而且手上沒有可用的公鑰時 503 |
 | `GET /auth/me` | 目前登入者的帳號、姓名、角色與權限 |
 | `POST /documents` | 上傳文件（multipart），同檔名取代舊版；`allowed_roles` 限定可看的角色，沒給時新文件所有登入者可看、改版沿用舊版的對象；上限 20 MB。限文件管理員 |
 | `GET /documents` | 列出文件 |
@@ -493,7 +502,7 @@ ALTER TABLE users
 | `GET /ask-logs` | 問答紀錄，新的在前；`page`、`page_size`（上限 100）。限文件管理員 |
 | `GET /ask-logs/summary` | 最近 `days` 天（預設 7，上限 90）的彙總。限文件管理員 |
 
-設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`／`ollama`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`RERANKER_MODEL`（重排序模型，預設不開）、`AUTH_SECRET`（簽登入 token 的金鑰）、`ENTRA_CLIENT_ID`／`ENTRA_TENANT_ID`／`ENTRA_ROLE_MAP`（Microsoft 單一登入，都空的＝不啟用，見〈單一登入〉）、`MCP_USERNAME`（MCP server 的身分，預設 `staff`）、`AOI_BASE_URL`（AOI 系統的位址，預設空的＝沒接）、`AOI_USERNAME`／`AOI_PASSWORD`（AOI 的唯讀帳號，都空的＝不登入）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
+設定（`backend/.env`）：`LLM_PROVIDER`（`claude`／`gemini`／`ollama`）、`ANTHROPIC_API_KEY`、`LLM_MODEL`、`GEMINI_API_KEY`、`GEMINI_MODEL`、`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`RETRIEVAL_TOP_K`（預設 6）、`MIN_RELEVANCE_SCORE`（預設 0.50）、`RERANKER_MODEL`（重排序模型，預設不開）、`AUTH_SECRET`（簽登入 token 的金鑰）、`ENTRA_CLIENT_ID`／`ENTRA_TENANT_ID`／`ENTRA_ALLOWED_TENANTS`／`ENTRA_ROLE_MAP`（Microsoft 單一登入，都空的＝不啟用，見〈單一登入〉）、`MCP_USERNAME`（MCP server 的身分，預設 `staff`）、`AOI_BASE_URL`（AOI 系統的位址，預設空的＝沒接）、`AOI_USERNAME`／`AOI_PASSWORD`（AOI 的唯讀帳號，都空的＝不登入）、`SEED_DIRS`（預設資料的資料夾，逗號分隔）。Gemini 免費版送出的內容可能被 Google 用於改善產品，真實的內部文件請用付費方案或 Claude。
 
 ## 專案結構
 
@@ -528,7 +537,7 @@ library/          讀書筆記（用自己的話改寫的重點整理，不是�
 - 沒有限流：一題問答最多 3 次 LLM 呼叫（追問時改寫、回答、忠實度檢查），單輪 2 次，沒有每人或全站的請求上限；使用者在檢查進行中關掉頁面，那次檢查仍會在後端跑完。
 - 忠實度檢查是另一次 LLM 判斷，跟回答用同一個模型，會誤判；它只標示、不阻止回答送出，標示也在回答串流完之後才出現。它檢查「句子跟它引用的片段對不對得上」，抓不到「引用的片段本身答非所問」。助理模式沒有檢查（回答還用到維修單、報表這些不是片段的工具結果）。
 - 帳密登入是示範等級：帳號寫在建表腳本裡、密碼公開，沒有註冊、改密碼、登入次數限制，也沒有登入與文件異動的稽核紀錄；正式使用要關掉示範帳號、改用 Microsoft 單一登入（目前沒有開關可以只留單一登入，要自己從資料庫刪掉示範帳號）。
-- Microsoft 單一登入只對照假的 token 與假的 JWKS 測過，還沒有接過真的 Entra 租用戶。登出只清掉本系統的 token，不會登出 Microsoft；在 Entra 停用帳號或撤銷角色，要等本系統的 token 過期（最長 8 小時）才生效。
+- Microsoft 單一登入只對照假的 token 與假的 JWKS 測過，還沒有接過真的 Entra 租用戶。登出清掉本系統的 token 與 MSAL 的快取，但不會登出 Microsoft；在 Entra 停用帳號或撤銷角色，要等本系統的 token 過期（最長 8 小時）才生效。用過的 nonce 記在後端行程的記憶體裡，只適用單一行程（見 `docs/design.md`）。
 - token 放在 sessionStorage，頁面若有 XSS 就拿得走；要更嚴謹應改用 HttpOnly cookie 並處理 CSRF。
 - 維修單是這個專案自己的示範資料表，沒有串接真實的工單系統。
 - 查 AOI 報表的用戶端只對照約定介面寫的假伺服器測過，還沒有跟真的 AOI 系統實際連過。

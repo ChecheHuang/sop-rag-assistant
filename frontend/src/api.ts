@@ -68,6 +68,12 @@ export const loginWithMicrosoft = async (idToken: string): Promise<User> => {
   return user
 }
 
+/** 一次性的 nonce，開 Microsoft 登入視窗時帶上 */
+export const entraNonce = async (): Promise<string> => {
+  const { nonce } = await (await request('/auth/entra/nonce')).json()
+  return nonce
+}
+
 export const authConfig = async (): Promise<AuthConfig> => (await request('/auth/config')).json()
 
 export const currentUser = async (): Promise<User> => (await request('/auth/me')).json()

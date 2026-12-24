@@ -146,21 +146,35 @@
 
 ### Microsoft 單一登入（Entra ID）
 
-選用功能，跟帳密登入並存：前端用 MSAL（授權碼＋PKCE，彈出視窗）拿到 ID token，交給 `POST /auth/entra`，後端驗過後發本系統原本的 JWT。之後的請求、權限、文件過濾都不知道使用者是怎麼登入的。
+選用功能，跟帳密登入並存：前端先向後端拿一次性的 nonce，用 MSAL（授權碼＋PKCE，彈出視窗）拿到 ID token，交給 `POST /auth/entra`，後端驗過後發本系統原本的 JWT。之後的請求、權限、文件過濾都不知道使用者是怎麼登入的。
 
 - **為什麼拿 ID token 換本系統的 token**：ID token 是「Microsoft 告訴這個應用程式：登入的人是誰」，正是登入要的東西。換成本系統的 token 之後，`current_user`、`require(權限)`、角色每次查資料庫這些既有的機制完全不用改，帳密登入與單一登入只差在入口。角色也留在本系統的資料庫裡，跟 `ask_logs`、`work_orders` 的外鍵是同一個帳號。
-- **為什麼不直接用 Entra 的 access token 呼叫 API**：那要在 Entra 另外「公開 API」、定義 scope，後端每個請求都要驗 Microsoft 的簽章；帳密登入的使用者沒有 access token，等於要維護兩套驗證。access token 的壽命（約 1 小時）也由 Microsoft 決定，前端要處理靜默更新。這個系統只需要「知道是誰」，不需要代表使用者去呼叫 Graph 等 Microsoft 的 API，所以只要 ID token。反過來，後端也**拒收 access token**：有 `scp`、`azp`、`appid` 任一個 claim 的就不是 ID token（`is_id_token`），避免有人拿另一個應用程式的 access token（`aud` 剛好相同時）來換。
-- **後端驗的項目**：簽章（只收 RS256，公鑰從 Microsoft 的 JWKS 取）、`aud` 等於 client id、`exp`／`nbf`（容忍 60 秒時鐘差）、`iss`、必要的 claims（`oid`、`tid` 等）、`ver` 是 2.0。任何一項不過都回同一個 401「Microsoft 登入驗證失敗」，不說是哪一項，免得幫人一項一項試。連不上 Microsoft 取公鑰是 503，不是使用者的問題。`nonce`、`state` 由 MSAL 在瀏覽器檢查；後端沒有那次登入的 nonce 可比，不重複驗。
-- **iss 自己比**：多租用戶時 Microsoft 公布的 issuer 是範本 `https://login.microsoftonline.com/{tenantid}/v2.0`，要用 token 自己的 `tid` 代入。只檢查「iss 長得像 Microsoft」不夠：iss 跟 tid 要對得上，單一租用戶時 tid 還要等於設定的那一個（`is_trusted_issuer`）。所以設定只收租用戶 GUID，不收網域名稱。
-- **JWKS 快取**：`PyJWKClient` 整個行程共用一個，整組公鑰快取一小時。Microsoft 換金鑰時，帶著沒見過的 `kid` 的 token 會觸發立刻重抓；兩次重抓至少隔 30 秒，亂填 `kid` 的請求不會一直打到 Microsoft。
+- **為什麼不直接用 Entra 的 access token 呼叫 API**：那要在 Entra 另外「公開 API」、定義 scope，後端每個請求都要驗 Microsoft 的簽章；帳密登入的使用者沒有 access token，等於要維護兩套驗證。access token 的壽命（約 1 小時）也由 Microsoft 決定，前端要處理靜默更新。這個系統只需要「知道是誰」，不需要代表使用者去呼叫 Graph 等 Microsoft 的 API，所以只要 ID token。反過來，後端也**拒收 access token**：有 `scp`、`azp`、`appid`、`idtyp` 任一個 claim、或沒有 `nonce` 的就不是 ID token（`is_id_token`），避免有人拿另一個應用程式的 access token（`aud` 剛好相同時）來換。
+- **後端驗的項目**：簽章（只收 RS256，公鑰從 Microsoft 的 JWKS 取；HS256、`none`、拿公鑰當 HMAC 密鑰的 alg confusion 都驗不過）、`aud` 等於 client id、`exp`／`nbf`（容忍 60 秒時鐘差）、`iss`、必要的 claims（`oid`、`tid`、`nonce` 等）、`ver` 是 2.0、nonce。任何一項不過都回同一個 401「Microsoft 登入驗證失敗」，不說是哪一項，免得幫人一項一項試。連不上 Microsoft 而且手上沒有可用的公鑰時是 503，不是使用者的問題。
+- **nonce 防重放**：MSAL 會在瀏覽器檢查 nonce，但那只保護「這次登入」；截到的 ID token（log、瀏覽器擴充套件、被攻破的代理）在過期前（約 1 小時）都能拿來換一張 8 小時的本系統 token。所以 nonce 改由後端發：`GET /auth/entra/nonce` 回「亂數.到期時間.HMAC」，10 分鐘內有效，前端用 `loginPopup({ nonce })` 帶給 Entra，Entra 原樣放進 ID token。後端收到時驗 HMAC 與到期時間，再把它記成「用過」，同一個 nonce 只能換一次。
+  - 簽過的 nonce 讓後端不必記「發過哪些」，只記「用過哪些」：要 nonce 不必登入，有人狂要也不佔記憶體；用過的清單只在登入成功時增加，過期就丟。
+  - 最後一步才記成用過：前面任何一項沒過的 token 不會把 nonce 用掉。
+  - HMAC 金鑰由 `AUTH_SECRET` 衍生（加上用途前綴，跟簽登入 token 的用法分開）。
+  - **限制**：用過的清單在行程的記憶體裡，只適用單一行程（目前 Docker 裡就是單一 uvicorn 行程，`AUTH_SECRET` 沒設時本來也只適用單一行程）。多個行程或多台機器時，同一個 ID token 可以在每台各換一次，要改存資料庫（`INSERT … ON CONFLICT DO NOTHING` 判斷第一次）或 Redis。重啟後清單清空，但 nonce 最多 10 分鐘內有效，重放的窗口也就這麼長。
+- **iss 自己比**：多租用戶時 Microsoft 公布的 issuer 是範本 `https://login.microsoftonline.com/{tenantid}/v2.0`，要用 token 自己的 `tid` 代入。只檢查「iss 長得像 Microsoft」不夠：iss 跟 tid 要對得上，tid 還要是設定的那一個或在允許清單裡（`is_trusted_issuer`）。所以設定只收租用戶 GUID，不收網域名稱。
+- **多租用戶要列允許清單**：`organizations` 而沒有允許清單，等於任何人花幾分鐘自建一個租用戶就能登入，這個專案又沒有限流，等於把 LLM 額度公開給所有人。所以 `ENTRA_TENANT_ID=organizations` 時 `ENTRA_ALLOWED_TENANTS` 必填，沒填拒絕啟動（預設拒絕）。不支援 `common`／`consumers`，個人 Microsoft 帳號的租用戶（`9188040d-…`）在任何設定下都拒收：個人帳號誰都能申請，效果跟公開一樣。
+- **公鑰快取與斷線時的節流**（`adapters/entra.py` 的 `JwksCache`）：整組公鑰用一小時，帶著沒見過的 `kid` 時提早重抓，接住 Microsoft 換金鑰。沒有直接用 `PyJWKClient` 內建的快取：它的 30 秒冷卻只在「抓成功」後才開始算，Microsoft 連不上時，每個帶亂填 `kid` 的請求都會重抓一次，而且在鎖裡排隊；同步路由跑在執行緒池裡（約 40 條），一個延遲 1 秒的 JWKS 端點就能讓正常請求排隊等好幾秒，整個 API 跟著卡住。自己做的快取：
+  - 記「上次嘗試」的時間，成功失敗都算，30 秒內不再對外連線；冷卻期間遇到沒見過的 `kid` 直接 401。
+  - 同一時間只有一個執行緒在抓，其他的不排隊；還沒成功抓過公鑰時回 503。
+  - 抓失敗時繼續用手上的舊公鑰，Microsoft 短暫斷線時已登入過的公鑰照常可用。
+  - 代價：Microsoft 剛換金鑰的 30 秒內，剛好在冷卻期間的第一個新 `kid` 會被拒絕一次，重試就好。
 - **身分用 `tid`＋`oid`，不用 email**：oid 是使用者在租用戶裡不變的 ID；email／UPN 可以改，也可能被回收給新進同仁。帳號名稱由 oid 產生（`entra-<oid>`），不會跟示範帳號撞名。`users` 表加 `auth_provider`、`external_tenant`、`external_subject`，用 CHECK 限制「帳密帳號一定有密碼、沒有外部身分；外部帳號反過來」，所以外部帳號不能用帳密登入。
 - **第一次登入自動建帳號**：`INSERT … ON CONFLICT (auth_provider, external_tenant, external_subject) DO UPDATE` 一句完成。先查再寫的話，同一個人同時從兩個分頁第一次登入，兩邊都會查到「沒有」。
 - **角色對應的取捨**：
-  - 優先看 Entra 的 App Roles（`SOP.Engineer`、`SOP.Admin`），沒有才看 email 對照，都沒有就是一般同仁（最低權限）。App Role 是在 Entra 指派的，人員異動時管理員在一個地方改就好，也能指派給群組；email 對照只是沒設 App Role 時的簡便做法。對照表在 `domain/auth.py`（`ENTRA_APP_ROLES`），`ENTRA_ROLE_MAP` 可以再加；路由不寫 `if role ==`。
+  - 優先看 Entra 的 App Roles（`SOP.Engineer`、`SOP.Admin`），沒有才看 `ENTRA_ROLE_MAP` 裡用 `oid:` 個別指定的人，都沒有就是一般同仁（最低權限）。App Role 是在 Entra 指派的，人員異動時管理員在一個地方改就好，也能指派給群組。對照表在 `domain/auth.py`（`ENTRA_APP_ROLES`），`ENTRA_ROLE_MAP` 可以再加；路由不寫 `if role ==`。
+  - **不用 email／`preferred_username` 授權**：Microsoft 明說這兩個 claim 不能用來做授權。UPN 與 mail 可以被權限不高的管理員改掉，離職帳號的 UPN 可能回收給新人，B2B 來賓的 email 是對方目錄說了算；拿它對照管理員，等於讓能改這些欄位的人都能升權。`ENTRA_ROLE_MAP` 裡寫 email 會拒絕啟動。
   - **每次登入都照 token 重算角色**，Entra 是這類帳號角色的唯一來源：撤銷 App Role 後下次登入就降級。代價是不能在本系統另外替 Entra 帳號調角色（會在下次登入被蓋掉），而且已發出的本系統 token 在過期前（最長 8 小時）仍照舊角色。
-  - **多租用戶時不採信任何角色**：App Role 與 email 都是在使用者所屬的租用戶裡設定的，別家公司的管理員可以在他們那邊把 `SOP.Admin` 指派給自己的人。`organizations`／`common` 時一律是一般同仁。
-- **沒設定就整個不存在**：`build_entra_login` 回 `None` 時 `/auth/config` 回停用、`/auth/entra` 回 404、前端不顯示按鈕，MSAL 也是動態載入，沒啟用的環境不必下載。前端的 client id 與 authority 從 `GET /auth/config` 讀，不寫進 build，同一個映像換環境不必重新打包；這兩個值本來就是公開的（會出現在瀏覽器的網址上）。
-- **彈出視窗而不是整頁導向**：整頁導向回來要在 App 啟動時先讀設定、處理回呼，登入流程跟帳密登入差很多。彈出視窗讓兩種登入都是「按一下 → 拿到使用者」。MSAL v5 的彈出視窗要一個回呼頁（`redirect.html`）把結果傳回主頁面，這頁只載入那一小段程式。
+  - **多租用戶時不採信任何角色**：App Role 是在使用者所屬的租用戶裡設定的，允許清單裡的別家公司也能把 `SOP.Admin` 指派給自己的人，所以一律是一般同仁。
+- **顯示名稱進提示前先清理**：Entra 的 `name` 會出現在助理的系統提示（「目前的使用者是…」），多租用戶時是對方自己填的。建立身分時就去掉控制字元、角括號與括號，限 50 字，避免拿它偽造提示裡的標籤或指令。
+- **設定錯就起不來**：`build_entra_login` 在啟動時（FastAPI 的 lifespan）就執行一次，GUID 打錯、只填一半、多租用戶沒列允許清單、`ENTRA_ROLE_MAP` 格式不對都讓行程起不來，不會等到有人登入才發現「Microsoft 登入不見了」。前端讀不到 `/auth/config` 時顯示錯誤，不默默藏起按鈕。
+- **沒設定就整個不存在**：`build_entra_login` 回 `None` 時 `/auth/config` 回停用、`/auth/entra` 與 `/auth/entra/nonce` 回 404、前端不顯示按鈕，MSAL 也是動態載入，沒啟用的環境不必下載。前端的 client id 與 authority 從 `GET /auth/config` 讀，不寫進 build，同一個映像換環境不必重新打包；這兩個值本來就是公開的（會出現在瀏覽器的網址上）。
+- **MSAL 的快取只放記憶體**：ID token 拿到就換成本系統的 token，不必留在瀏覽器。登出時再呼叫 `clearCache()` 清掉；不會登出 Microsoft 本身。
+- **彈出視窗而不是整頁導向**：整頁導向回來要在 App 啟動時先讀設定、處理回呼，登入流程跟帳密登入差很多。彈出視窗讓兩種登入都是「按一下 → 拿到使用者」。MSAL v5 的彈出視窗要一個回呼頁（`redirect.html`）把結果傳回主頁面，這頁只載入那一小段程式。按下按鈕後要先拿 nonce 才開視窗；瀏覽器只在使用者點擊後幾秒內允許開彈出視窗，網路很慢時可能被擋，畫面會提示允許彈出視窗。
 
 ### 使用紀錄
 
@@ -248,7 +262,7 @@ AOI 報表題用固定的假資料（`eval/aoi_reports.toml`），「今天」�
 | 使用紀錄沒有告警，問題原文未遮罩 | 要有人打開頁面看；存在同一個資料庫，沒有保存期限；MCP 的呼叫沒有記 |
 | 忠實度檢查是 LLM 判斷 | 會誤判、跟回答用同一個模型；只標示不阻止；抓不到「片段本身答非所問」；助理模式沒有檢查；每題多一次 LLM 呼叫 |
 | 帳密登入是示範等級 | 帳號寫在建表腳本、密碼公開；沒有註冊、改密碼、登入次數限制，也沒有登入與文件異動的稽核紀錄。正式使用改用 Microsoft 單一登入，但沒有開關可以關掉帳密登入，要自己刪掉示範帳號 |
-| Microsoft 單一登入沒接過真的租用戶 | 只用本地金鑰簽的假 token 與假的 JWKS 測過；登出不會登出 Microsoft；在 Entra 停用帳號或撤銷角色，要等本系統的 token 過期（最長 8 小時）才生效 |
+| Microsoft 單一登入沒接過真的租用戶 | 只用本地金鑰簽的假 token 與假的 JWKS 測過；登出不會登出 Microsoft；在 Entra 停用帳號或撤銷角色，要等本系統的 token 過期（最長 8 小時）才生效；用過的 nonce 只記在單一行程的記憶體 |
 | token 放 sessionStorage | 頁面有 XSS 就拿得走；更嚴謹要用 HttpOnly cookie 加 CSRF 防護 |
 | 文件權限只到角色 | 沒有部門、個人或單一章節的權限 |
 | 多輪追問的限制 | 只帶最近 4 輪的問答文字；對話只在瀏覽器畫面上，重新整理就沒了；助理模式不重放上一輪的工具結果；改寫錯了檢索就跟著錯，只能靠使用者看畫面上的改寫結果發現 |

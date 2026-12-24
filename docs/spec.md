@@ -38,7 +38,7 @@
 | 功能 | 說明 |
 |---|---|
 | 登入 | 三個示範帳號（一般同仁、設備工程師、文件管理員），密碼 scrypt 雜湊，JWT（HS256，8 小時） |
-| Microsoft 單一登入（選用） | 設了 `ENTRA_CLIENT_ID`／`ENTRA_TENANT_ID` 才啟用：前端用 MSAL 拿 ID token，`POST /auth/entra` 驗證後發本系統的 JWT；以 `tid`＋`oid` 對應帳號（第一次登入自動建立），角色依 Entra App Roles（預設一般同仁，多租用戶一律一般同仁） |
+| Microsoft 單一登入（選用） | 設了 `ENTRA_CLIENT_ID`／`ENTRA_TENANT_ID` 才啟用，設定錯拒絕啟動：前端向後端拿一次性 nonce、用 MSAL 拿 ID token，`POST /auth/entra` 驗證（含 nonce 作廢）後發本系統的 JWT；以 `tid`＋`oid` 對應帳號（第一次登入自動建立），角色依 Entra App Roles 或 `oid:` 個別指定（不用 email），預設一般同仁；多租用戶要列允許的租用戶，且一律一般同仁；不收個人 Microsoft 帳號 |
 | 權限 | 角色 → 權限是一張對照表（`domain/auth.py`）；文件的可見範圍在 SQL 過濾 |
 | 使用紀錄 | 每次問答（含失敗與中途斷線）記耗時、LLM 次數、工具成敗、token、改寫後的問題、忠實度檢查結果；管理員可看彙總與明細 |
 
@@ -90,7 +90,7 @@ sop-rag-assistant/
 │  │  │  ├─ events.py         回答過程的事件（SSE 與問答紀錄共用）
 │  │  │  ├─ ask_log.py        由事件算出問答紀錄、使用狀況彙總
 │  │  │  ├─ auth.py           角色與權限的對照表、Entra App Role → 角色的對照
-│  │  │  ├─ entra.py          Microsoft 登入：設定驗證、iss 與 token 類型的判斷、claims → 帳號與角色
+│  │  │  ├─ entra.py          Microsoft 登入：設定驗證、iss 與 token 類型的判斷、claims → 帳號與角色、nonce
 │  │  │  ├─ tools.py          助理工具的規格
 │  │  │  ├─ work_orders.py    維修單的驗證
 │  │  │  ├─ aoi_reports.py    AOI 報表的查詢條件與呈現

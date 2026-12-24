@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { LOGIN_SCOPES, msalConfiguration, signInErrorMessage } from './entra'
 
 describe('msalConfiguration', () => {
-  it('回呼頁用目前網站的網址，快取放 sessionStorage', () => {
+  it('回呼頁用目前網站的網址，快取只放記憶體', () => {
     expect(
       msalConfiguration({
         clientId: 'client',
@@ -15,7 +15,7 @@ describe('msalConfiguration', () => {
         authority: 'https://login.microsoftonline.com/tenant',
         redirectUri: 'http://localhost:3000/redirect.html',
       },
-      cache: { cacheLocation: 'sessionStorage' },
+      cache: { cacheLocation: 'memoryStorage' },
     })
   })
 

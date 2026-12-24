@@ -6,6 +6,7 @@
 
 import hashlib
 import hmac
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -31,8 +32,11 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
 }
 
 # Microsoft 登入的角色對照：Entra 的 App Role 名稱（token 的 roles claim）→ 本系統的角色。
-# ENTRA_ROLE_MAP 可以再加上或覆寫（也能列 email），見 parse_role_map；沒對到的人一律是一般同仁
+# ENTRA_ROLE_MAP 可以再加上或覆寫（也能用 oid 指定個人），見 parse_role_map；
+# 沒對到的人一律是一般同仁
 ENTRA_APP_ROLES: dict[str, str] = {"SOP.Engineer": ENGINEER, "SOP.Admin": ADMIN}
+OID_PREFIX = "oid:"
+GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 # scrypt 的成本參數（OWASP 建議的最低組合之一）；調高要連同資料庫裡的雜湊一起重算
 SCRYPT_N = 2**14
@@ -84,40 +88,56 @@ def highest_role(roles: Sequence[str]) -> str | None:
 
 
 def parse_role_map(text: str) -> dict[str, str]:
-    """「SOP.Engineer=engineer, alice@contoso.com=admin」→ 對照表。
+    """「SOP.Reviewer=engineer, oid:<使用者物件 ID>=admin」→ 對照表。
 
-    含 @ 的是 email，轉小寫比對；其餘是 App Role 名稱，大小寫照 Entra 的定義。
+    oid: 開頭的是單一使用者（Entra 的物件 ID，GUID）；其餘是 App Role 名稱，大小寫照 Entra 的定義。
+    不收 email：Entra 的 email／UPN 可以被改、被回收，來賓帳號的 email 由對方決定，
+    Microsoft 也明說不能拿來做授權。
     """
     entries = [entry.strip() for entry in text.split(",") if entry.strip()]
-    pairs = [entry.partition("=") for entry in entries]
-    malformed = [key for key, sep, role in pairs if not sep or not key.strip() or not role.strip()]
+    pairs = [(key.strip(), sep, role.strip()) for key, sep, role in map(_split_entry, entries)]
+    malformed = [key for key, sep, role in pairs if not sep or not key or not role]
     if malformed:
         raise InvalidRoleMapError(f"ENTRA_ROLE_MAP 要寫成「名稱=角色」：{'、'.join(malformed)}")
-    mapping = {_role_map_key(key): role.strip() for key, _, role in pairs}
+    emails = [key for key, _, _ in pairs if "@" in key]
+    if emails:
+        raise InvalidRoleMapError(
+            f"ENTRA_ROLE_MAP 不能用 email 對照（改用 oid:<物件 ID>）：{'、'.join(emails)}"
+        )
+    mapping = {_role_map_key(key): role for key, _, role in pairs}
+    bad_oids = [key for key in mapping if key.startswith(OID_PREFIX) and not _is_oid_key(key)]
+    if bad_oids:
+        raise InvalidRoleMapError(f"ENTRA_ROLE_MAP 的 oid 要是 GUID：{'、'.join(bad_oids)}")
     unknown = sorted({role for role in mapping.values() if role not in ROLE_LABELS})
     if unknown:
         raise InvalidRoleMapError(f"ENTRA_ROLE_MAP 有不存在的角色：{'、'.join(unknown)}")
     return mapping
 
 
+def _split_entry(entry: str) -> tuple[str, str, str]:
+    return entry.partition("=")
+
+
 def _role_map_key(key: str) -> str:
-    key = key.strip()
-    return key.lower() if "@" in key else key
+    return key.lower() if key.lower().startswith(OID_PREFIX) else key
 
 
-def external_role(
-    *, app_roles: Sequence[str], email: str | None, role_map: Mapping[str, str]
-) -> str:
-    """外部登入者的角色：先看 App Role，沒有對到才看 email，都沒有就是一般同仁。
+def _is_oid_key(key: str) -> bool:
+    return bool(GUID.match(key.removeprefix(OID_PREFIX)))
+
+
+def oid_key(object_id: str) -> str:
+    return f"{OID_PREFIX}{object_id.lower()}"
+
+
+def external_role(*, app_roles: Sequence[str], object_id: str, role_map: Mapping[str, str]) -> str:
+    """外部登入者的角色：先看 App Role，沒有對到才看個別指定的 oid，都沒有就是一般同仁。
 
     App Role 優先：它是在 Entra 指派的，離職、調職時管理員在那邊撤銷就生效；
-    email 只是沒設定 App Role 時的簡便做法。對到多個時取權限最大的。
+    oid 只是沒設定 App Role 時的簡便做法。對到多個 App Role 時取權限最大的。
     """
     by_app_role = highest_role([role_map[name] for name in app_roles if name in role_map])
-    if by_app_role:
-        return by_app_role
-    by_email = role_map.get(email.lower()) if email and "@" in email else None
-    return by_email or STAFF
+    return by_app_role or role_map.get(oid_key(object_id)) or STAFF
 
 
 def hash_password(*, password: str, salt: bytes) -> str:
