@@ -355,6 +355,40 @@ Gemini 19 題全過。修改檢索順序後重跑了兩次：第一次有一題�
 | PyTorch 固定用 CPU 版 | Linux 預設的 torch 會附帶數 GB 的 CUDA；CPU 版讓任何機器與 Docker 映像都裝得起來，範例規模的向量化也夠快。 |
 | SSE 用 `fetch` 自己解析 | 瀏覽器的 `EventSource` 只能用 GET，問題要用 POST 送。 |
 
+## 部署
+
+正式環境用 `deploy/compose.prod.yaml` 疊在 `docker-compose.yml` 上，前面另外放一個反向代理（例如 Caddy）負責 HTTPS。映像都有 `linux/arm64` 版本（torch 用的是 CPU 版的 aarch64 wheel），ARM 的雲端主機也能直接建置。
+
+跟開發版的差別：
+
+- 資料庫不開埠，密碼改從 `.env` 讀；前端只綁 `127.0.0.1:3000`，對外由反向代理經外部 docker 網路 `edge` 轉進來（網路上的別名是 `sop-web`）。
+- `AUTH_SECRET` 沒設就拒絕啟動：不固定金鑰的話，每次重啟所有人都會被登出。
+- 自動重啟（`unless-stopped`）、記憶體上限（backend 6GB，bge-m3 約佔 2.5～3GB）、log 輪替、前端的 healthcheck。
+- 示範帳號照樣保留，訪客可以直接用登入畫面上的帳號試用。
+
+```bash
+docker network create edge                 # 只要做一次；反向代理也接在這個網路上
+cp deploy/.env.example .env                # 填 POSTGRES_PASSWORD、AUTH_SECRET（產生方式寫在檔案裡）
+cp backend/.env.example backend/.env       # 填 LLM 金鑰，例如 LLM_PROVIDER=gemini 與 GEMINI_API_KEY
+docker compose -f docker-compose.yml -f deploy/compose.prod.yaml up -d --build --wait
+curl -fsS http://127.0.0.1:3000/ > /dev/null && echo ok
+```
+
+反向代理的設定（Caddy，把網域換成自己的）：
+
+```caddyfile
+sop.example.com {
+	reverse_proxy sop-web:80
+}
+```
+
+Caddy 會自動申請 Let's Encrypt 憑證；SSE 的串流回應不需要額外設定。
+
+- **改密碼的時機**：`POSTGRES_PASSWORD` 只在資料庫 volume 第一次建立時生效，之後要改得先在資料庫裡 `ALTER USER`，再改 `.env`。
+- **接同一台機器上的 AOI 系統**：AOI 的 API 也接上 `edge` 網路時，在 `backend/.env` 設 `AOI_BASE_URL=http://<AOI API 在 edge 上的名稱>:8080`，報表查詢走 docker 內網，不經過公開網址。
+- **公開展示要注意費用**：這個專案沒有限流（見〈限制〉），任何人都能用示範帳號一直問。在 LLM 供應商那邊設好用量上限或預算告警。
+- **更新**：`git pull` 後再跑一次上面的 `up -d --build --wait`。改了 `db/init.sql` 的話，要對既有的資料庫手動套用（見〈開發〉）。
+
 ## 開發
 
 ```bash

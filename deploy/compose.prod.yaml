@@ -1,0 +1,75 @@
+# 正式環境的覆寫設定，疊在 docker-compose.yml 上使用（在 repo 根目錄執行）：
+#   docker compose -f docker-compose.yml -f deploy/compose.prod.yaml up -d --build
+#
+# 跟開發版的差別：
+# - 資料庫不開埠，帳密改用 .env 的值；前端只綁本機，對外由另一個 compose 的反向代理（Caddy）經 edge 網路轉進來
+# - AUTH_SECRET 一定要設：沒設的話每次重啟都換金鑰，所有人被登出
+# - 自動重啟、記憶體上限、log 輪替
+#
+# 需要的東西：
+# - repo 根目錄的 .env（compose 用來代入 ${...}），範本是 deploy/.env.example
+# - backend/.env（LLM 金鑰等應用程式設定），範本是 backend/.env.example
+# - 外部 docker 網路 edge：docker network create edge（反向代理也接在這個網路上）
+
+x-logging: &logging
+  # 預設的 json-file 不會輪替，長期跑會把磁碟塞滿
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    environment:
+      # 只在 volume 第一次建立時生效；之後要改密碼得進資料庫 ALTER USER，再同步改 .env
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?請在 .env 設定 POSTGRES_PASSWORD（用 openssl rand -hex 24 產生，只用英數字才不必做 URL 編碼）}
+    # 只給 backend 連，不對外，也不綁本機
+    ports: !reset []
+    restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  backend:
+    environment:
+      DATABASE_URL: postgresql://sop_rag:${POSTGRES_PASSWORD}@db:5432/sop_rag
+      AUTH_SECRET: ${AUTH_SECRET:?請在 .env 設定 AUTH_SECRET（用 openssl rand -hex 32 產生）}
+    restart: unless-stopped
+    logging: *logging
+    # 接上 edge 是為了用內網呼叫同一台機器上的 AOI 系統（AOI_BASE_URL=http://aoi-api:8080，寫在 backend/.env）；
+    # 沒接 AOI 時留著也無妨
+    networks:
+      default: {}
+      edge: {}
+    deploy:
+      resources:
+        limits:
+          # bge-m3 在 CPU 上約佔 2.5～3GB；開了重排序模型（RERANKER_MODEL）要再加約 2GB
+          memory: 6g
+
+  frontend:
+    # 只綁本機：方便在機器上 curl 驗證，對外一律走反向代理的 HTTPS
+    ports: !override
+      - "127.0.0.1:3000:80"
+    restart: unless-stopped
+    logging: *logging
+    networks:
+      default: {}
+      edge:
+        # 反向代理用這個名稱找前端；不用服務名稱 frontend，避免跟同一個網路上其他專案的服務撞名
+        aliases: [sop-web]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+
+networks:
+  edge:
+    external: true
