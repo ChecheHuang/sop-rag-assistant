@@ -298,8 +298,17 @@ Rerank = Annotated[Reranker, Depends(get_reranker)]
 
 
 @app.get("/health")
-def health(conn: Conn) -> dict[str, str]:
-    return {"status": "ok", "database": "ok" if db.is_alive(conn) else "error"}
+def health(response: Response) -> dict[str, str]:
+    # 不用 Conn 依賴：在依賴裡開連線失敗會直接變成 500，走不到這裡回報「資料庫連不上」
+    try:
+        with db.connect(get_settings().database_url) as conn:
+            is_alive = db.is_alive(conn)
+    except psycopg.Error:
+        is_alive = False
+    if not is_alive:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    state = "ok" if is_alive else "error"
+    return {"status": state, "database": state}
 
 
 class LoginIn(BaseModel):

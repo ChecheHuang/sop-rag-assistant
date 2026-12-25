@@ -166,7 +166,7 @@
 其他不用登入就能讓後端開資料庫連線的地方：
 
 - **需要登入的路由先驗簽章再拿連線**：`verified_username` 只驗 JWT 的簽章與到期時間；需要登入的路由拿連線一律用 `UserConn`（`get_user_conn` 依賴 `verified_username` 再依賴 `get_conn`）。FastAPI 依宣告順序解析依賴、同一個請求裡 `get_conn` 只建一次，所以不論路由參數怎麼排，帶假 token 打 `/auth/me` 或任何 API 都在開連線之前就 401。簽章過了才查資料庫拿目前的角色。
-- **`/health` 不對外**：它每次開一條連線確認資料庫，給 compose 的 healthcheck 用（容器裡直接連 `127.0.0.1:8080`）。Nginx 對 `/api/health` 回 404，外面打不到；保留資料庫檢查，healthcheck 才能反映資料庫連不上。
+- **`/health` 不對外**：它每次開一條連線確認資料庫，給 compose 的 healthcheck 用（容器裡直接連 `127.0.0.1:8080`）。Nginx 對 `/api/health` 回 404，外面打不到；保留資料庫檢查，healthcheck 才能反映資料庫連不上；連線在函式裡自己開（不用 `Conn` 依賴），連不上時回 503 `{"status": "error", "database": "error"}`，而不是依賴裡丟出的 500。
 - **限制**：計數在行程的記憶體，只適用單一行程。重啟就清空；多個行程或多台機器各算各的，實際上限是 30 × 實例數，要共用計數得改用 Redis 之類的共用儲存，或在最前面的反向代理統一限流（Nginx 的 `limit_req`、Caddy 的 rate limit 模組）。IPv6 每個位址分開算，擁有一整段位址（常見是 /64）的攻擊者可以一直換；要防得把 IPv6 依前綴分桶。
 
 ### Microsoft 單一登入（Entra ID）
